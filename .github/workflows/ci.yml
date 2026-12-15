@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Decide which PR run to keep before platform tests can finish out of order.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # One revision for every job: the test job builds and the Sonar job scans the
 # same commit (the PR head, not GitHub's merge commit).
 env:
@@ -75,9 +80,6 @@ jobs:
     # Fails closed like the core: a fork PR runs this job and fails, so a required
     # sonar check is never skipped into a pass.
     runs-on: ubuntu-24.04
-    concurrency:
-      group: sonar-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
     steps:
       - name: Require credentials for analysis
         env:
