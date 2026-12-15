@@ -69,7 +69,10 @@ replaces or plants a DLL between the check and `System.load`, or next to our DLL
      - it does not map GENERIC_*, so an entry with only GENERIC_ALL shows no rights.
      Java therefore refuses an empty list and an allow entry with no rights. Any read
      error or a missing view also means refusal.
-   - `JNI_OnLoad` and `DllMain` of the bridge do no pyloros work. The first native call
+   - `JNI_OnLoad` and `DllMain` of the bridge do no pyloros work. On Windows the ABI
+     check that `JNI_OnLoad` runs today (`pyloros_abi_version()`) moves into `loadCore`,
+     after the checks. Java refuses the bridge before `System.load` unless its
+     directory is trusted and its digest matches. The first native call
      re-checks the bridge's own file and directory chain on the raw descriptor
      (`GetSecurityInfo`: NULL DACL and unknown ACE types are refused).
    - That re-check is detection after the fact, since the bridge is already loaded.
@@ -86,8 +89,13 @@ replaces or plants a DLL between the check and `System.load`, or next to our DLL
    5. Compare volume serial + FileId (`GetFileInformationByHandleEx(FileIdInfo)`) of the
       handle with the file of the returned module (`GetModuleFileNameW`).
    6. Bind the function table from that HMODULE only, and check the ABI.
-   A mismatch, or any Win32 error, means refusal. The binding then refuses permanently
-   in that JVM, as with a wrong digest.
+   A mismatch, or any Win32 error, means refusal.
+   - A failure before any load, such as a wrong digest, can be retried with correct
+     files, as on POSIX today (`FreshJvmProbe` fresh-load).
+   - An inconsistency found after a load (identity, raw DACL, ABI) refuses permanently
+     in that JVM.
+   - Either way, no part of the API is usable after a failed initialisation, and a
+     test shows it.
 8. Dependencies.
    - `pyloros.dll` and the bridge import only system DLLs: link OpenSSL and the CRT
      statically, as pylorosctl does.
