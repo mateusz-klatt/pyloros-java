@@ -85,6 +85,18 @@ class ContractTest {
     }
 
     @Test
+    void repeatedLoadRejectsChangedPathsEvenWithTheOriginalDigests() throws Exception {
+        Path lib = TestNatives.library();
+        Path bridge = TestNatives.bridge();
+        String libDigest = TestNatives.sha256(lib);
+        String bridgeDigest = TestNatives.sha256(bridge);
+        assertThrows(IllegalStateException.class, () -> NativeLibraries.load(
+                lib.resolveSibling("other-library"), libDigest, bridge, bridgeDigest));
+        assertThrows(IllegalStateException.class, () -> NativeLibraries.load(
+                lib, libDigest, bridge.resolveSibling("other-bridge"), bridgeDigest));
+    }
+
+    @Test
     void relativeConfigPathIsAnArgumentError() {
         assertCode(ErrorCode.ARGUMENT, () -> RemoteClient.open(Path.of("remote.conf")));
     }

@@ -23,8 +23,7 @@
 # define PYLOROS_JNI_CLASS "ie/klatt/pyloros/NativeApi"
 #endif
 
-#define REQUIRED_MAJOR 1u
-#define REQUIRED_MINOR 0u
+#define REQUIRED_ABI PYLOROS_ABI_V1_0
 
 static void clear_free(void *p, size_t n)
 {
@@ -276,6 +275,11 @@ static jint JNICALL j_client_release(JNIEnv *env, jclass cls, jlong client)
     return pyloros_client_release(c);
 }
 
+/* JNI specifies void * for fnPtr. Limit the function pointer conversion
+ * extension to this registration table and keep strict C11 checks elsewhere. */
+#if defined(__GNUC__)
+__extension__
+#endif
 static const JNINativeMethod methods[] = {
     {"abiVersion", "()I", (void *)j_abi_version},
     {"clientOpen", "([B[J)I", (void *)j_client_open},
@@ -293,7 +297,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     (void)reserved;
     uint32_t v = pyloros_abi_version();
-    if ((v >> 16) != REQUIRED_MAJOR || (v & 0xffffu) < REQUIRED_MINOR)
+    if ((v >> 16) != (REQUIRED_ABI >> 16) || v < REQUIRED_ABI)
         return JNI_ERR;
     JNIEnv *env = NULL;
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
