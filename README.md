@@ -74,7 +74,8 @@ mvn verify -Preal-lib -Dpyloros.nativeDir="$PWD/build/real"
 
 The real library is copied next to the bridge as `libpyloros.so` (`libpyloros.dylib` on
 macOS). Its soname or install name must match that file name. The JaCoCo floors apply only
-to the test-double run.
+to the test-double run. CI does not run the `real-lib` profile: run it by hand against a
+real build before relying on it.
 
 ## CI
 
