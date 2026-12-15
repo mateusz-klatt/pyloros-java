@@ -15,8 +15,6 @@ import java.util.function.BooleanSupplier;
 final class Attempt implements AutoCloseable {
     private static final long POLL_MIN_NANOS = 5_000_000L;
     private static final long POLL_MAX_NANOS = 50_000_000L;
-    /** Managed safety net beyond the 60 s native maximum. Tests may shorten it. */
-    static volatile long hardLimitNanos = Duration.ofSeconds(75).toNanos();
     private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
     private final NativeHandle handle;
@@ -24,6 +22,7 @@ final class Attempt implements AutoCloseable {
     private final List<AccountKey> keys;
     private final int allowedMask;
     private final boolean allowEarly;
+    private final long hardLimitNanos;
 
     private Attempt(long token, AuthenticationRequest request) {
         this.handle = new NativeHandle(token, false);
@@ -31,6 +30,7 @@ final class Attempt implements AutoCloseable {
         this.keys = request.keys;
         this.allowedMask = Profile.mask(request.allowedProfiles);
         this.allowEarly = request.allowResponseBeforeAck;
+        this.hardLimitNanos = request.hardLimitNanos;
     }
 
     static Attempt start(long client, AuthenticationRequest request) {

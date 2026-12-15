@@ -169,14 +169,9 @@ class ContractTest {
 
     @Test
     void managedHardLimitCancelsAnAttemptThatNeverResolves() {
-        long saved = Attempt.hardLimitNanos;
-        Attempt.hardLimitNanos = TimeUnit.MILLISECONDS.toNanos(200);
-        try {
-            AuthenticationResult r = client.authenticate(req("mock:hang", KEY0), p -> {});
-            assertEquals(Outcome.CONTRACT_ERROR, r.outcome());
-        } finally {
-            Attempt.hardLimitNanos = saved;
-        }
+        AuthenticationRequest r = AuthenticationRequest.builder().account("mock:hang").addKey(KEY0)
+                .hardLimitForTest(Duration.ofMillis(200)).build();
+        assertEquals(Outcome.CONTRACT_ERROR, client.authenticate(r, p -> {}).outcome());
     }
 
     @Test

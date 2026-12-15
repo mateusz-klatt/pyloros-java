@@ -16,17 +16,21 @@ import java.util.Set;
  * per-session pseudonym.
  */
 public final class AuthenticationRequest {
+    static final long DEFAULT_HARD_LIMIT_NANOS = Duration.ofSeconds(75).toNanos();
     final byte[] account;
     final List<AccountKey> keys;
     final Set<Profile> allowedProfiles;
     final int timeoutMs;
     final boolean allowResponseBeforeAck;
+    /** Managed safety net beyond the 60 s native maximum. */
+    final long hardLimitNanos;
 
     private AuthenticationRequest(Builder b) {
         this.account = b.account.clone();
         this.keys = Collections.unmodifiableList(new ArrayList<>(b.keys));
         this.allowedProfiles = Collections.unmodifiableSet(EnumSet.copyOf(b.allowedProfiles));
         this.timeoutMs = b.timeoutMs;
+        this.hardLimitNanos = b.hardLimitNanos;
         this.allowResponseBeforeAck = b.allowResponseBeforeAck;
     }
 
@@ -48,8 +52,15 @@ public final class AuthenticationRequest {
         private Set<Profile> allowedProfiles = Profile.defaults();
         private int timeoutMs;
         private boolean allowResponseBeforeAck;
+        private long hardLimitNanos = DEFAULT_HARD_LIMIT_NANOS;
 
         private Builder() {}
+
+        /** Test hook: shortens the managed limit for this one request only. */
+        Builder hardLimitForTest(Duration limit) {
+            this.hardLimitNanos = limit.toNanos();
+            return this;
+        }
 
         /** 1..256 bytes of UTF-8 without NUL. */
         public Builder account(String account) {
