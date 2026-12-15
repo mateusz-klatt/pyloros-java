@@ -45,11 +45,12 @@
 
   <build>
     <resources>
-      <!-- Apache-2.0 section 4: ship the licence text inside the jar. -->
+      <!-- Apache-2.0 section 4: ship the licence text and the NOTICE inside the jar. -->
       <resource>
         <directory>${project.basedir}</directory>
         <includes>
           <include>LICENSE</include>
+          <include>NOTICE</include>
         </includes>
         <targetPath>META-INF</targetPath>
       </resource>
@@ -76,6 +77,28 @@
             <pyloros.test.nativeDir>${pyloros.nativeDir}</pyloros.test.nativeDir>
           </systemPropertyVariables>
         </configuration>
+      </plugin>
+      <plugin>
+        <!-- After packaging: the jar must carry the full LICENSE and the NOTICE. -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <version>3.5.2</version>
+        <configuration>
+          <failIfNoTests>true</failIfNoTests>
+          <systemPropertyVariables>
+            <pyloros.test.jar>${project.build.directory}/${project.build.finalName}.jar</pyloros.test.jar>
+            <pyloros.test.license>${project.basedir}/LICENSE</pyloros.test.license>
+            <pyloros.test.notice>${project.basedir}/NOTICE</pyloros.test.notice>
+          </systemPropertyVariables>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+          </execution>
+        </executions>
       </plugin>
     </plugins>
   </build>

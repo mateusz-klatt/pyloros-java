@@ -8,6 +8,6 @@
   coexists in-process with the platform TLS stack), no absolute build paths.
 * Verify the `ie.klatt` namespace on Maven Central before any publication.
 * Package the native libraries per RID inside or beside the jar, with their SHA-256.
-* Add a NOTICE file if any bundled native artifact requires one.
+* When native libraries are bundled, add the core THIRD_PARTY_NOTICES (OpenSSL) to the jar.
 * Run the contract test against the real libpyloros, not only the test double.
 * Linux sanitizer run (`run-sanitizers.sh` Linux branch has not been executed).
