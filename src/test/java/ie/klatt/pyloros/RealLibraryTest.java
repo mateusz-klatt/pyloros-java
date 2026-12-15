@@ -68,8 +68,10 @@ class RealLibraryTest {
 
     @BeforeAll
     static void setUp() throws Exception {
-        work = Files.createDirectories(Path.of("target").toAbsolutePath().resolve("real-lib-it"));
-        Files.setPosixFilePermissions(work, PosixFilePermissions.fromString("rwx------"));
+        Path target = Files.createDirectories(Path.of("target").toAbsolutePath());
+        // A fresh 0700 directory per run, created atomically with its permissions.
+        work = Files.createTempDirectory(target, "real-lib-it-",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         Pki pki = Pki.create(work);
         key0 = p256();
         key1 = p256();
@@ -92,16 +94,44 @@ class RealLibraryTest {
 
     @AfterAll
     static void tearDown() throws Exception {
-        if (client != null) {
-            client.close();
-        }
-        if (stub != null) {
-            stub.close();
-        }
-        if (work != null) {
-            try (var walk = Files.walk(work)) {
-                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        try {
+            if (client != null) {
+                client.close();
             }
+        } finally {
+            try {
+                if (stub != null) {
+                    stub.close();
+                }
+            } finally {
+                deleteWorkDirectory();
+            }
+        }
+    }
+
+    /** Deletes only the directory this run created; any failure fails the class. */
+    private static void deleteWorkDirectory() throws IOException {
+        if (work == null) {
+            return;
+        }
+        List<Path> paths;
+        try (var walk = Files.walk(work)) {
+            paths = walk.sorted(Comparator.reverseOrder()).toList();
+        }
+        IOException failure = null;
+        for (Path p : paths) {
+            try {
+                Files.delete(p);
+            } catch (IOException e) {
+                if (failure == null) {
+                    failure = new IOException("could not clean up " + work, e);
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
@@ -123,14 +153,14 @@ class RealLibraryTest {
                 .addKey(accountKey(key0)).addKey(accountKey(key1));
     }
 
-    /** Runs one attempt; the handler checks the prompt and releases the stub. */
+    /** Runs one attempt; the handler records the prompt and releases the stub. */
     private static AuthenticationResult run(AuthenticationRequest req, Reply reply) throws Exception {
-        CountDownLatch shown = new CountDownLatch(1);
+        Display shown = new Display();
         AtomicReference<Prompt> seen = new AtomicReference<>();
         stub.next(reply, shown);
         AuthenticationResult r = client.authenticate(req, p -> {
             seen.set(p);
-            shown.countDown();
+            shown.displayed();
         });
         stub.awaitDone();
         Prompt p = seen.get();
@@ -180,17 +210,47 @@ class RealLibraryTest {
 
     @Test
     void interruptAfterTheDisplayCancels() throws Exception {
-        CountDownLatch shown = new CountDownLatch(1);
+        Display shown = new Display();
         stub.next(Reply.holdOpen(), shown);
         AtomicReference<AuthenticationResult> result = new AtomicReference<>();
-        Thread t = new Thread(() -> result.set(client.authenticate(request().build(), p -> shown.countDown())));
+        Thread t = new Thread(() -> result.set(client.authenticate(request().build(), p -> shown.displayed())));
         t.start();
-        assertTrue(shown.await(10, TimeUnit.SECONDS), "prompt shown");
+        assertTrue(shown.awaitAck(10, TimeUnit.SECONDS), "prompt shown and acknowledged");
         t.interrupt();
         t.join(TimeUnit.SECONDS.toMillis(10));
         assertFalse(t.isAlive(), "attempt ended");
         stub.awaitDone();
         assertEquals(Outcome.CANCELLED, result.get().outcome());
+    }
+
+    /**
+     * Tells the stub when the binding has acknowledged the prompt. The ACK is local to the
+     * client, so the stub cannot see it on the wire. After the handler returns, the
+     * driving thread acknowledges, polls once, and only then sleeps. A driving thread
+     * seen in TIMED_WAITING after the display has therefore sent its ACK (Attempt.loop).
+     */
+    static final class Display {
+        private final CountDownLatch shown = new CountDownLatch(1);
+        private volatile Thread driver;
+
+        void displayed() {
+            driver = Thread.currentThread();
+            shown.countDown();
+        }
+
+        boolean awaitAck(long timeout, TimeUnit unit) throws InterruptedException {
+            long deadline = System.nanoTime() + unit.toNanos(timeout);
+            if (!shown.await(timeout, unit)) {
+                return false;
+            }
+            while (driver.getState() != Thread.State.TIMED_WAITING) {
+                if (!driver.isAlive() || System.nanoTime() > deadline) {
+                    return false;
+                }
+                Thread.onSpinWait();
+            }
+            return true;
+        }
     }
 
     /** What the stub sends after the request. */
@@ -213,7 +273,7 @@ class RealLibraryTest {
         private final SSLServerSocket server;
         private final Thread thread;
         private volatile Reply reply;
-        private volatile CountDownLatch shown;
+        private volatile Display shown;
         private volatile CountDownLatch done = new CountDownLatch(0);
         private volatile Map<String, String> headers = Map.of();
         private volatile Throwable failure;
@@ -232,7 +292,7 @@ class RealLibraryTest {
             return server.getLocalPort();
         }
 
-        void next(Reply r, CountDownLatch displayed) {
+        void next(Reply r, Display displayed) {
             reply = r;
             shown = displayed;
             failure = null;
@@ -288,16 +348,14 @@ class RealLibraryTest {
             }
             out.write(processing);
             out.flush();
-            if (!shown.await(10, TimeUnit.SECONDS)) {
-                throw new IOException("prompt was not shown");
+            if (!shown.awaitAck(10, TimeUnit.SECONDS)) {
+                throw new IOException("prompt was not shown and acknowledged");
             }
             if (r.hold()) {
                 // Wait for the client to give up and close; it cancels after the display.
                 in.read();
                 return;
             }
-            // The display ACK follows the handler's return; leave it time before answering.
-            Thread.sleep(300);
             out.write(r.status() == 200 ? ok(sign(r.signer(), challenge))
                     : ("HTTP/1.1 403 operator rejected\r\nX-Pyloros-Protocol: 3\r\nContent-Length: 0\r\n"
                             + "Cache-Control: no-store\r\nConnection: close\r\n\r\n")

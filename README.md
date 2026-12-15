@@ -63,7 +63,7 @@ JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # same tests, native side with AS
 Tests tagged `mock` need the test double. `RealLibraryTest` (tag `real-lib`) needs the
 real library: it starts a TLS 1.3 stub of the remote reader on 127.0.0.1. The stub uses
 a throwaway CA and synthetic P-256 keys generated with the JDK's `keytool`, kept under
-`target/real-lib-it` (0700) and deleted afterwards. No card or reader is needed.
+a fresh `target/real-lib-it-*` directory (0700), deleted afterwards. No card or reader is needed.
 
 ```sh
 cmake -S native -B build/real -DPYLOROS_REAL_LIBRARY=/path/to/libpyloros.so
