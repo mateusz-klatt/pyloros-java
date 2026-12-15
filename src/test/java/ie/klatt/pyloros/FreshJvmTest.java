@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -65,6 +66,7 @@ class FreshJvmTest {
     }
 
     @Test
+    @Tag("mock") // opens a config path that only the test double accepts
     void openBeforeLoadAndWrongDigestFail() throws Exception {
         assertEquals("probe ok", run("fresh-load", null));
     }
@@ -75,6 +77,7 @@ class FreshJvmTest {
     }
 
     @ParameterizedTest
+    @Tag("mock") // PYLOROS_MOCK_ABI is a test-double switch
     @ValueSource(strings = {"0x00020000", "0x00000005"})
     void unsupportedAbiIsRejectedInJniOnLoad(String abi) throws Exception {
         assertEquals("probe ok", run("abi-reject", abi));
