@@ -50,24 +50,26 @@ jobs:
             target/test-classes
             target/site/jacoco/jacoco.xml
             build/native/compile_commands.json
+          if-no-files-found: error
           retention-days: 3
 
   sonar:
     name: sonar
     needs: test
-    # Pull requests from forks get no secrets: skip the analysis instead of failing.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fails closed like the core: a fork PR runs this job and fails, so a required
+    # sonar check is never skipped into a pass.
     runs-on: ubuntu-24.04
     concurrency:
       group: sonar-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     steps:
-      - name: Require the token on a trusted revision
+      - name: Require credentials for analysis
         env:
+          TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
           HAS_TOKEN: ${{ secrets.SONAR_TOKEN != '' }}
         run: |
-          if [[ "$HAS_TOKEN" != true ]]; then
-            echo "::error::SONAR_TOKEN is missing for a same-repository revision."
+          if [[ "$TRUSTED" != true || "$HAS_TOKEN" != true ]]; then
+            echo "::error::Sonar needs a trusted same-repository revision and SONAR_TOKEN. A maintainer can submit the reviewed revision from a repository branch."
             exit 1
           fi
 
@@ -87,8 +89,9 @@ jobs:
         with:
           name: linux-build
 
-      # The compilation database names absolute paths of the test job's checkout,
-      # which is the same workspace path on every ubuntu runner.
+      # The compilation database names absolute paths of the test job's checkout and
+      # of the JDK headers: both are the same on every ubuntu runner with this setup-java.
+      # The project is public, so the API check below needs no token.
       - name: Scan and wait for the SonarQube Cloud quality gate
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -98,7 +101,6 @@ jobs:
 
       - name: Require zero findings and zero hotspots awaiting review
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.ref_name }}
         run: |
@@ -111,7 +113,7 @@ jobs:
             local endpoint=$1
             shift
             curl --fail --silent --show-error --retry 3 --get "https://sonarcloud.io/api/$endpoint" \
-              --header "Authorization: Bearer $SONAR_TOKEN" --data-urlencode "$scope" "$@"
+              --data-urlencode "$scope" "$@"
           }
           issues=$(api issues/search --data-urlencode "componentKeys=$project" --data-urlencode ps=1 \
             --data-urlencode issueStatuses=OPEN,CONFIRMED,ACCEPTED,DEFERRED)
