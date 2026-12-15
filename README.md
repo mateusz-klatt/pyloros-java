@@ -1,0 +1,52 @@
+# pyloros-java
+
+Java 17+ binding for the libpyloros remote client C ABI 1.0
+(`include/pyloros/pyloros.h` in the core repository, frozen at SHA-256
+`3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`).
+
+**Status: local draft.** It runs only against a test double of libpyloros.
+The Java package name `pyloros` and the Maven coordinates are placeholders until the
+groupId is decided. Nothing here is released.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `native/include/pyloros/pyloros.h` | Copy of the frozen header, checked by `run-tests.sh` |
+| `native/jni/pyloros_jni.c` | JNI bridge. `JNI_OnLoad` checks the ABI and binds methods with `RegisterNatives` |
+| `native/mock/pyloros_mock.c` | Scripted libpyloros test double, no network or reader |
+| `src/main/java/pyloros` | Public API: `NativeLibraries`, `RemoteClient`, `AuthenticationRequest`, `PromptHandler`, `AuthenticationResult` |
+| `src/test/java/pyloros/it` | Contract test through the real bridge |
+
+## Use
+
+```java
+NativeLibraries.load(dir.resolve("libpyloros.so"), libSha256,
+                     dir.resolve("libpyloros_jni.so"), jniSha256);
+try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.conf"))) {
+    AuthenticationRequest req = AuthenticationRequest.builder()
+            .account(sessionPseudonym)          // local only, never sent
+            .keys(registry.keysFor(account))    // trusted snapshot, registry order
+            .build();                           // PIV only by default
+    AuthenticationResult r = client.authenticate(req, prompt -> ui.showAndWait(prompt));
+    if (r.isVerified()) { /* check session, operation, revocation; commit once */ }
+}
+```
+
+* `PromptHandler.display` must return only after the prompt is on screen; throw on failure.
+* A proof that arrived before the display ACK is `EARLY_RESPONSE` unless
+  `allowResponseBeforeAck(true)` is set.
+* EMV profiles need `allowedProfiles(...)`; the application must check the password
+  before the attempt and keep a persistent per-account lockout.
+* `authenticateAsync` returns a `CompletableFuture`; cancelling it cancels the native attempt.
+* `close()` releases without waiting; `drain(Duration)` stops new work and waits.
+
+## Test
+
+```sh
+JAVA_HOME=/path/to/jdk17 ./run-tests.sh
+```
+
+## Licence
+
+Apache-2.0. See `LICENSE`.

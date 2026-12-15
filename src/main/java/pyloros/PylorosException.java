@@ -1,0 +1,20 @@
+package pyloros;
+
+/** A failed library call. The message is a stable category, never provider text. */
+public final class PylorosException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private final ErrorCode code;
+
+    PylorosException(ErrorCode code, String operation) {
+        super(operation + ": " + code);
+        this.code = code;
+    }
+
+    static PylorosException of(int rc, String operation) {
+        return new PylorosException(ErrorCode.of(rc), operation);
+    }
+
+    public ErrorCode code() {
+        return code;
+    }
+}
