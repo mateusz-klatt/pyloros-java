@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# One revision for every job: the test job builds and the Sonar job scans the
+# same commit (the PR head, not GitHub's merge commit).
+env:
+  REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   test:
     name: test (${{ matrix.os }})
@@ -21,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.REVISION }}
           persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -49,20 +55,19 @@ jobs:
   sonar:
     name: sonar
     needs: test
+    # Pull requests from forks get no secrets: skip the analysis instead of failing.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     concurrency:
       group: sonar-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
-    env:
-      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - name: Require credentials for analysis
+      - name: Require the token on a trusted revision
         env:
-          TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
           HAS_TOKEN: ${{ secrets.SONAR_TOKEN != '' }}
         run: |
-          if [[ "$TRUSTED" != true || "$HAS_TOKEN" != true ]]; then
-            echo "::error::Sonar needs a trusted same-repository revision and SONAR_TOKEN."
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo "::error::SONAR_TOKEN is missing for a same-repository revision."
             exit 1
           fi
 

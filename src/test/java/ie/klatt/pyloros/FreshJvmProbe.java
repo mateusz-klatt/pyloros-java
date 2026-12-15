@@ -1,6 +1,9 @@
 package ie.klatt.pyloros;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Comparator;
 
 /**
  * Checks that need a JVM in which Pyloros was never loaded. Started as a
@@ -38,7 +41,96 @@ public final class FreshJvmProbe {
                 RemoteClient.open(Path.of("/etc/pyloros/remote.conf")).close();
                 System.out.println("probe ok");
             }
+            case "loader-checks" -> {
+                loaderChecks(lib, bridge);
+                System.out.println("probe ok");
+            }
             default -> fail("unknown probe");
+        }
+    }
+
+    interface Call {
+        void run() throws Exception;
+    }
+
+    private static void expect(Class<? extends Throwable> type, String what, Call call) {
+        try {
+            call.run();
+        } catch (Throwable t) {
+            if (type.isInstance(t)) {
+                return;
+            }
+            fail(what + ": got " + t);
+        }
+        fail(what + ": no " + type.getSimpleName());
+    }
+
+    /** Every refusal path of NativeLibraries.load, before anything is loaded. */
+    private static void loaderChecks(Path lib, Path bridge) throws Exception {
+        String libSha = TestNatives.sha256(lib);
+        String bridgeSha = TestNatives.sha256(bridge);
+        Path dir = lib.getParent();
+        String name = lib.getFileName().toString();
+        String bridgeName = bridge.getFileName().toString();
+        expect(IllegalArgumentException.class, "relative path",
+                () -> NativeLibraries.load(Path.of(name), libSha, bridge, bridgeSha));
+        expect(IllegalArgumentException.class, "relative bridge",
+                () -> NativeLibraries.load(lib, libSha, Path.of(bridgeName), bridgeSha));
+        expect(IllegalArgumentException.class, "not normalized",
+                () -> NativeLibraries.load(dir.resolve("..").resolve(dir.getFileName()).resolve(name), libSha,
+                        bridge, bridgeSha));
+        expect(IllegalArgumentException.class, "bridge not normalized",
+                () -> NativeLibraries.load(lib, libSha,
+                        dir.resolve("..").resolve(dir.getFileName()).resolve(bridgeName), bridgeSha));
+        expect(IllegalArgumentException.class, "two directories",
+                () -> NativeLibraries.load(lib, libSha, dir.getParent().resolve(bridgeName), bridgeSha));
+        expect(IllegalArgumentException.class, "digest not hex",
+                () -> NativeLibraries.load(lib, "zz".repeat(32), bridge, bridgeSha));
+        expect(IllegalArgumentException.class, "digest too short",
+                () -> NativeLibraries.load(lib, "00".repeat(31), bridge, bridgeSha));
+        expect(SecurityException.class, "missing directory",
+                () -> NativeLibraries.load(dir.resolve("missing").resolve(name), libSha,
+                        dir.resolve("missing").resolve(bridgeName), bridgeSha));
+        expect(SecurityException.class, "parent is a file",
+                () -> NativeLibraries.load(lib.resolve(name), libSha, lib.resolve(bridgeName), bridgeSha));
+
+        // Scratch directories next to the build output, which is not writable by others.
+        Path work = Files.createTempDirectory(dir.getParent(), "probe");
+        Files.setPosixFilePermissions(work, PosixFilePermissions.fromString("rwx------"));
+        try {
+            Path open = Files.createDirectory(work.resolve("group-writable"));
+            Files.copy(lib, open.resolve(name));
+            Files.copy(bridge, open.resolve(bridgeName));
+            Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwxrwx---"));
+            expect(SecurityException.class, "group-writable directory",
+                    () -> NativeLibraries.load(open.resolve(name), libSha, open.resolve(bridgeName), bridgeSha));
+            Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwx------"));
+            Files.setPosixFilePermissions(open.resolve(name), PosixFilePermissions.fromString("rw----rw-"));
+            expect(SecurityException.class, "world-writable file",
+                    () -> NativeLibraries.load(open.resolve(name), libSha, open.resolve(bridgeName), bridgeSha));
+
+            Path odd = Files.createDirectory(work.resolve("odd"));
+            Files.createDirectory(odd.resolve(name));
+            Files.createSymbolicLink(odd.resolve(bridgeName), bridge);
+            expect(SecurityException.class, "library is a directory",
+                    () -> NativeLibraries.load(odd.resolve(name), libSha, odd.resolve(bridgeName), bridgeSha));
+            Path okLib = Files.createDirectory(work.resolve("link"));
+            Files.copy(lib, okLib.resolve(name));
+            Files.createSymbolicLink(okLib.resolve(bridgeName), bridge);
+            expect(SecurityException.class, "bridge is a symlink",
+                    () -> NativeLibraries.load(okLib.resolve(name), libSha, okLib.resolve(bridgeName), bridgeSha));
+
+            Path locked = Files.createDirectory(work.resolve("unreadable"));
+            Files.copy(lib, locked.resolve(name));
+            Files.copy(bridge, locked.resolve(bridgeName));
+            Files.setPosixFilePermissions(locked.resolve(name), PosixFilePermissions.fromString("---------"));
+            expect(SecurityException.class, "unreadable library",
+                    () -> NativeLibraries.load(locked.resolve(name), libSha, locked.resolve(bridgeName), bridgeSha));
+            Files.setPosixFilePermissions(locked.resolve(name), PosixFilePermissions.fromString("rw-------"));
+        } finally {
+            try (var walk = Files.walk(work)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
         }
     }
 

@@ -29,10 +29,6 @@ final class NativeHandle implements Runnable {
         return token;
     }
 
-    boolean isReleased() {
-        return released.get();
-    }
-
     @Override
     public void run() {
         if (released.compareAndSet(false, true)) {

@@ -36,7 +36,15 @@ enum scenario {
     SC_BIG_HANDLE,    /* attempt token above INT64_MAX */
     SC_OUTSIDE_MASK,  /* VERIFIED with an enrolled key whose profile is not allowed */
     SC_UNACKED,       /* contract breach: VERIFIED once the prompt is read, before any ACK */
-    SC_INSTANT        /* VERIFIED at the moment of a valid ACK */
+    SC_INSTANT,       /* VERIFIED at the moment of a valid ACK */
+    SC_POLL_ERROR,    /* poll fails with PYLOROS_E_INTERNAL */
+    SC_PROMPT_ERROR,  /* get_prompt fails with PYLOROS_E_INTERNAL */
+    SC_PROMPT_GONE,   /* the first get_prompt reports E_NO_PROMPT although poll said PROMPT */
+    SC_CODE_SIZE,     /* comparison code of 8 bytes */
+    SC_LONG_HOST,     /* DNS name of 254 bytes */
+    SC_ZERO_ID,       /* prompt id 0 */
+    SC_ACK_MISMATCH,  /* get_prompt reports an id that the ACK then rejects (E_PROMPT_ID) */
+    SC_DIRTY_FAILURE  /* NOT_VERIFIED with a key index set */
 };
 
 struct slot {
@@ -51,6 +59,7 @@ struct slot {
     uint32_t key_count;
     uint32_t key_profiles[16];
     uint32_t allowed;
+    int gone_reads;
     int polls;
     int prompt_ready;
     int prompt_read;
@@ -137,7 +146,10 @@ static int parse_scenario(const uint8_t *a, uint32_t n, enum scenario *sc, uint3
         {"bad-profile", SC_BAD_PROFILE}, {"unknown-flag", SC_UNKNOWN_FLAG},
         {"unknown-state", SC_UNKNOWN_STATE}, {"big-handle", SC_BIG_HANDLE},
         {"outside-mask", SC_OUTSIDE_MASK}, {"unacked", SC_UNACKED},
-        {"instant", SC_INSTANT},
+        {"instant", SC_INSTANT}, {"poll-error", SC_POLL_ERROR},
+        {"prompt-error", SC_PROMPT_ERROR}, {"prompt-gone", SC_PROMPT_GONE},
+        {"code-size", SC_CODE_SIZE}, {"long-host", SC_LONG_HOST}, {"zero-id", SC_ZERO_ID},
+        {"ack-mismatch", SC_ACK_MISMATCH}, {"dirty-failure", SC_DIRTY_FAILURE},
     };
     char buf[64];
     if (n < 5 || n >= sizeof buf || memcmp(a, "mock:", 5) != 0)
@@ -320,6 +332,7 @@ static void advance(struct slot *a)
     switch (a->sc) {
     case SC_VERIFY:
     case SC_BIG_HANDLE:
+    case SC_PROMPT_GONE:
         set_terminal(a, PYLOROS_VERIFIED, key, a->key_profiles[key], 0);
         break;
     case SC_EARLY:
@@ -351,6 +364,9 @@ static void advance(struct slot *a)
             set_terminal(a, PYLOROS_VERIFIED, k, a->key_profiles[k], 0);
         break;
     }
+    case SC_DIRTY_FAILURE:
+        set_terminal(a, PYLOROS_NOT_VERIFIED, 0, 0, 0);
+        break;
     default: /* SC_HANG, SC_BAD_CODE, SC_BAD_DNS stay pending */
         break;
     }
@@ -368,6 +384,10 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(
         return PYLOROS_E_HANDLE;
     }
     struct slot *a = &g_slots[s];
+    if (a->sc == SC_POLL_ERROR) {
+        pthread_mutex_unlock(&g_lock);
+        return PYLOROS_E_INTERNAL;
+    }
     advance(a);
     if (a->terminal.state != 0) {
         *out = a->terminal;
@@ -401,15 +421,22 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(
         rc = PYLOROS_E_RESOLVED;
     } else if (!a->prompt_ready || a->acked) {
         rc = PYLOROS_E_NO_PROMPT;
+    } else if (a->sc == SC_PROMPT_ERROR) {
+        rc = PYLOROS_E_INTERNAL;
+    } else if (a->sc == SC_PROMPT_GONE && a->gone_reads++ == 0) {
+        rc = PYLOROS_E_NO_PROMPT;
     } else {
+        static char long_host[255];
+        if (long_host[0] == 0)
+            memset(long_host, 'a', 254);
         static const char dns[] = "reader.example.test";
         static const char bad_dns[] = "reader.example.test\x1b[2J";
-        const char *host = a->sc == SC_BAD_DNS ? bad_dns : dns;
+        const char *host = a->sc == SC_BAD_DNS ? bad_dns : a->sc == SC_LONG_HOST ? long_host : dns;
         const char *code = a->sc == SC_BAD_CODE ? "ABCD-EFGI" : "7K3M-Q9TZ";
         out->remaining_ms = 14000u - (uint32_t)a->polls * 10u;
-        out->prompt_id = a->prompt_id;
+        out->prompt_id = a->sc == SC_ZERO_ID ? 0 : a->sc == SC_ACK_MISMATCH ? a->prompt_id + 1 : a->prompt_id;
         out->host_size = (uint32_t)strlen(host);
-        out->code_size = 9;
+        out->code_size = a->sc == SC_CODE_SIZE ? 8 : 9;
         memset(out->server_dns, 0, sizeof out->server_dns);
         memset(out->comparison_code, 0, sizeof out->comparison_code);
         memcpy(out->server_dns, host, out->host_size);

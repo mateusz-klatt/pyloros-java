@@ -15,8 +15,8 @@ import java.util.function.BooleanSupplier;
 final class Attempt implements AutoCloseable {
     private static final long POLL_MIN_NANOS = 5_000_000L;
     private static final long POLL_MAX_NANOS = 50_000_000L;
-    /** Managed safety net beyond the 60 s native maximum. */
-    private static final long HARD_LIMIT_NANOS = Duration.ofSeconds(75).toNanos();
+    /** Managed safety net beyond the 60 s native maximum. Tests may shorten it. */
+    static volatile long hardLimitNanos = Duration.ofSeconds(75).toNanos();
     private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
     private final NativeHandle handle;
@@ -136,7 +136,7 @@ final class Attempt implements AutoCloseable {
                     continue;
                 }
             }
-            if (System.nanoTime() - started > HARD_LIMIT_NANOS) {
+            if (System.nanoTime() - started > hardLimitNanos) {
                 cancel();
                 return AuthenticationResult.failed(Outcome.CONTRACT_ERROR);
             }
@@ -170,7 +170,7 @@ final class Attempt implements AutoCloseable {
         }
         int hostSize = sizes[0];
         int codeSize = sizes[1];
-        if (ids[0] == 0 || ids[1] < 0 || hostSize < 1 || hostSize > 253 || codeSize != 9) {
+        if (ids[0] == 0 || hostSize < 1 || hostSize > 253 || codeSize != 9) {
             return INVALID_PROMPT;
         }
         for (int i = 0; i < hostSize; i++) {

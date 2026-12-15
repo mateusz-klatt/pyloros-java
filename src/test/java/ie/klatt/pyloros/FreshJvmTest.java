@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -28,7 +29,12 @@ class FreshJvmTest {
             cmd.add("/usr/bin/env");
             cmd.add((mac ? "DYLD_INSERT_LIBRARIES=" : "LD_PRELOAD=") + asan);
         }
-        cmd.addAll(List.of(java.toString(),
+        cmd.add(java.toString());
+        // Pass on the JaCoCo agent, so code run in the child counts towards coverage.
+        ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
+                .filter(arg -> arg.startsWith("-javaagent:") && arg.contains("jacoco"))
+                .forEach(cmd::add);
+        cmd.addAll(List.of(
                 "-Dpyloros.test.nativeDir=" + TestNatives.dir(),
                 "-cp", System.getProperty("java.class.path"),
                 FreshJvmProbe.class.getName(), mode));
@@ -61,6 +67,11 @@ class FreshJvmTest {
     @Test
     void openBeforeLoadAndWrongDigestFail() throws Exception {
         assertEquals("probe ok", run("fresh-load", null));
+    }
+
+    @Test
+    void loaderRefusesUnsafePathsAndBadDigests() throws Exception {
+        assertEquals("probe ok", run("loader-checks", null));
     }
 
     @ParameterizedTest

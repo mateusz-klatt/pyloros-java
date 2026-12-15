@@ -16,8 +16,11 @@
 
 * Windows job: the test double uses pthreads; port it (or build it with MinGW) before
   adding windows-2022 to the matrix.
-* JaCoCo floors are the measured 84.7% lines / 66.1% branches (2026-12-15, mock only).
-  Add tests for the uncovered paths and raise the floors to 100% like the core.
+* JaCoCo floors are the measured 98.9% lines / 89.3% branches (2026-12-15, mock only).
+  Left: the Windows branch without POSIX attributes (needs the Windows job), a foreign
+  directory owner (needs another account), SHA-256 missing from the JDK, the managed ABI
+  check (JNI_OnLoad refuses first), short-circuit branches in the DNS/code checks, and
+  the second release of a handle. Close them or exclude them by name, then go to 100%.
 * Coverage for the C bridge (gcov) reported to SonarQube Cloud.
 * Separate `hardware-test` workflow: manual, master only, maintainer approval, with its
   own CI client certificate. Never a CA key in Actions.

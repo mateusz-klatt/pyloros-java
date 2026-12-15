@@ -139,12 +139,19 @@ class ContractTest {
         "mock:unknown-flag,  CONTRACT_ERROR, true",
         "mock:unknown-state, CONTRACT_ERROR, false",
         "mock:unacked,       CONTRACT_ERROR, true",
+        "mock:prompt-error,  PROTOCOL_ERROR, false",
+        "mock:code-size,     PROTOCOL_ERROR, false",
+        "mock:long-host,     PROTOCOL_ERROR, false",
+        "mock:zero-id,       PROTOCOL_ERROR, false",
+        "mock:ack-mismatch,  CONTRACT_ERROR, true",
+        "mock:dirty-failure, CONTRACT_ERROR, true",
+        "mock:prompt-gone:0, VERIFIED,       true",
     })
     void failsClosed(String account, Outcome want, boolean showsPrompt) {
         AtomicInteger shown = new AtomicInteger();
         AuthenticationResult r = client.authenticate(req(account, KEY0), p -> shown.incrementAndGet());
         assertEquals(want, r.outcome());
-        assertFalse(r.isVerified());
+        assertEquals(want == Outcome.VERIFIED, r.isVerified());
         assertEquals(showsPrompt ? 1 : 0, shown.get(), "prompt displays");
     }
 
@@ -153,6 +160,57 @@ class ContractTest {
         // Key 1 (CDA) is enrolled but only PIV is allowed; the mock reports it anyway.
         AuthenticationResult r = client.authenticate(req("mock:outside-mask", KEY0, EMV), p -> {});
         assertEquals(Outcome.CONTRACT_ERROR, r.outcome());
+    }
+
+    @Test
+    void pollFailureIsReportedAsAnException() {
+        assertCode(ErrorCode.INTERNAL, () -> client.authenticate(req("mock:poll-error", KEY0), p -> {}));
+    }
+
+    @Test
+    void managedHardLimitCancelsAnAttemptThatNeverResolves() {
+        long saved = Attempt.hardLimitNanos;
+        Attempt.hardLimitNanos = TimeUnit.MILLISECONDS.toNanos(200);
+        try {
+            AuthenticationResult r = client.authenticate(req("mock:hang", KEY0), p -> {});
+            assertEquals(Outcome.CONTRACT_ERROR, r.outcome());
+        } finally {
+            Attempt.hardLimitNanos = saved;
+        }
+    }
+
+    @Test
+    void errorFromTheHandlerCancelsAndPropagates() {
+        try (RemoteClient own = RemoteClient.open(CONFIG)) {
+            Error boom = new Error("ui crashed");
+            Error seen = assertThrows(Error.class, () -> own.authenticate(req("mock:instant:0", KEY0), p -> {
+                throw boom;
+            }));
+            assertEquals(boom, seen);
+            assertTrue(own.drain(Duration.ZERO), "attempt released");
+        }
+    }
+
+    @Test
+    void asyncHandlerErrorCompletesTheFutureExceptionally() {
+        CompletableFuture<AuthenticationResult> f = client.authenticateAsync(req("mock:instant:0", KEY0),
+                p -> {
+                    throw new Error("ui crashed");
+                }, pool);
+        java.util.concurrent.ExecutionException e = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> f.get(5, TimeUnit.SECONDS));
+        assertEquals("ui crashed", e.getCause().getMessage());
+    }
+
+    @Test
+    void rejectedExecutorReleasesTheAttempt() {
+        try (RemoteClient own = RemoteClient.open(CONFIG)) {
+            assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                    () -> own.authenticateAsync(req("mock:hang", KEY0), p -> {}, r -> {
+                        throw new java.util.concurrent.RejectedExecutionException("full");
+                    }));
+            assertTrue(own.drain(Duration.ZERO), "attempt released");
+        }
     }
 
     @Test
