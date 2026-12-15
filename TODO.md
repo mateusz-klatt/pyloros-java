@@ -9,7 +9,6 @@
 * Package the native libraries per RID inside or beside the jar, with their SHA-256.
 * When native libraries are bundled, add the core THIRD_PARTY_NOTICES (OpenSSL) to the jar.
 * Run the contract test against the real libpyloros, not only the test double.
-* Linux sanitizer run (`run-sanitizers.sh` Linux branch has not been executed).
 
 # CI
 
@@ -20,6 +19,6 @@
   directory owner (needs another account), SHA-256 missing from the JDK, the managed ABI
   check (JNI_OnLoad refuses first), short-circuit branches in the DNS/code checks, and
   the second release of a handle. Close them or exclude them by name, then go to 100%.
-* Coverage for the C bridge (gcov) reported to SonarQube Cloud.
+* Set a JNI coverage baseline from the Linux gcovr report and test more error paths.
 * Separate `hardware-test` workflow: manual, master only, maintainer approval, with its
   own CI client certificate. Never a CA key in Actions.

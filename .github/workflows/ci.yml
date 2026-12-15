@@ -35,8 +35,23 @@ jobs:
           java-version: '17'
           cache: maven
 
+      - name: Install gcovr for JNI coverage
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcovr
+
       - name: Contract tests, JaCoCo and the jar licence check
+        env:
+          PYLOROS_COVERAGE: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: ./run-tests.sh
+
+      - name: Require coverage from the JNI bridge
+        if: runner.os == 'Linux'
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+          report = ET.parse("build/native-coverage.xml")
+          if report.find("./file[@path='native/jni/pyloros_jni.c']/lineToCover[@covered='true']") is None:
+              raise SystemExit("Missing executed lines in the JNI coverage report")
 
       - name: Same tests with ASan+UBSan in the native code
         run: ./run-sanitizers.sh
@@ -50,6 +65,7 @@ jobs:
             target/test-classes
             target/site/jacoco/jacoco.xml
             build/native/compile_commands.json
+            build/native-coverage.xml
           if-no-files-found: error
           retention-days: 3
 
@@ -102,6 +118,7 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: >-
           mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar
+          -Dsonar.coverageReportPaths=build/native-coverage.xml
           -Dsonar.scm.revision="$REVISION"
 
       - name: Require zero findings and zero hotspots awaiting review
