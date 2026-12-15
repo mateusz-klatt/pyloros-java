@@ -43,6 +43,8 @@
     <sonar.sources>pom.xml,src/main/java,native/jni</sonar.sources>
     <sonar.tests>src/test/java,native/mock</sonar.tests>
     <sonar.cfamily.compile-commands>${project.basedir}/build/native/compile_commands.json</sonar.cfamily.compile-commands>
+    <!-- Test groups: "mock" needs the test double, "real-lib" the real libpyloros. -->
+    <pyloros.test.excludedGroups>real-lib</pyloros.test.excludedGroups>
     <sonar.qualitygate.wait>true</sonar.qualitygate.wait>
     <sonar.qualitygate.timeout>300</sonar.qualitygate.timeout>
     <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
@@ -87,6 +89,7 @@
         <version>3.5.2</version>
         <configuration>
           <failIfNoTests>true</failIfNoTests>
+          <excludedGroups>${pyloros.test.excludedGroups}</excludedGroups>
           <systemPropertyVariables>
             <pyloros.test.nativeDir>${pyloros.nativeDir}</pyloros.test.nativeDir>
           </systemPropertyVariables>
@@ -189,6 +192,16 @@
           </plugin>
         </plugins>
       </build>
+    </profile>
+    <profile>
+      <!-- mvn verify -Preal-lib -Dpyloros.nativeDir=DIR with the real libpyloros and a bridge
+           built against it (native/CMakeLists.txt -DPYLOROS_REAL_LIBRARY=PATH). -->
+      <id>real-lib</id>
+      <properties>
+        <pyloros.test.excludedGroups>mock</pyloros.test.excludedGroups>
+        <!-- The coverage floors are measured on the test double. -->
+        <jacoco.skip>true</jacoco.skip>
+      </properties>
     </profile>
   </profiles>
 </project>

@@ -58,6 +58,23 @@ JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # same tests, native side with AS
 # MVN=/path/to/mvn selects a Maven other than the one on PATH
 ```
 
+### Against the real libpyloros
+
+Tests tagged `mock` need the test double. `RealLibraryTest` (tag `real-lib`) needs the
+real library: it starts a TLS 1.3 stub of the remote reader on 127.0.0.1. The stub uses
+a throwaway CA and synthetic P-256 keys generated with the JDK's `keytool`, kept under
+`target/real-lib-it` (0700) and deleted afterwards. No card or reader is needed.
+
+```sh
+cmake -S native -B build/real -DPYLOROS_REAL_LIBRARY=/path/to/libpyloros.so
+cmake --build build/real
+mvn verify -Preal-lib -Dpyloros.nativeDir="$PWD/build/real"
+```
+
+The real library is copied next to the bridge as `libpyloros.so` (`libpyloros.dylib` on
+macOS). Its soname or install name must match that file name. The JaCoCo floors apply only
+to the test-double run.
+
 ## CI
 
 `.github/workflows/ci.yml` runs `run-tests.sh` and `run-sanitizers.sh` on Linux and macOS,

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +33,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  * bridge. The account field selects the mock's scenario ("mock:<name>[:key]").
  * All key material is synthetic.
  */
+@Tag("mock")
 class ContractTest {
     private static final Path CONFIG = Path.of("/etc/pyloros/remote.conf");
     private static final AccountKey KEY0 = key(Profile.PIV_P256, "synthetic-0");
