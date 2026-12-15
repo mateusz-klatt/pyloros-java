@@ -60,6 +60,9 @@ class RealLibraryTest {
             "Pyloros PIV authentication v1\0".getBytes(StandardCharsets.US_ASCII);
     private static final Pattern CODE = Pattern.compile("[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}");
     private static final String STORE_PASSWORD = "synthetic-test-only";
+    // Split only so secret scanners do not flag a PEM header in source that holds no key.
+    // The key is generated per run and never stored in the repository. Do not use this
+    // pattern to get a real secret past a scanner.
     private static final String PKCS8_LABEL = "PRIVATE" + " KEY";
 
     private static Path work;
