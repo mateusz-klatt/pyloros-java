@@ -98,6 +98,7 @@ jobs:
 
       - name: Require zero findings and zero hotspots awaiting review
         env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.ref_name }}
         run: |
@@ -110,7 +111,7 @@ jobs:
             local endpoint=$1
             shift
             curl --fail --silent --show-error --retry 3 --get "https://sonarcloud.io/api/$endpoint" \
-              --data-urlencode "$scope" "$@"
+              --header "Authorization: Bearer $SONAR_TOKEN" --data-urlencode "$scope" "$@"
           }
           issues=$(api issues/search --data-urlencode "componentKeys=$project" --data-urlencode ps=1 \
             --data-urlencode issueStatuses=OPEN,CONFIRMED,ACCEPTED,DEFERRED)
