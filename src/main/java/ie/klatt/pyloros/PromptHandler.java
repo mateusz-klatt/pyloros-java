@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 /**
  * Shows the prompt in the interactive UI. Return normally only after the

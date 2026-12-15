@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 /** Call failures ({@code PYLOROS_E_*}). None of them is an authentication decision. */
 public enum ErrorCode {

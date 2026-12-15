@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 /** A failed library call. The message is a stable category, never provider text. */
 public final class PylorosException extends RuntimeException {

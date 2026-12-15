@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 import java.time.Duration;
 

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Surefire "jvm" for sanitizer runs. Surefire starts the fork through /bin/sh,
+# which on macOS (SIP) drops DYLD_* variables, so the ASan runtime is passed as
+# PYLOROS_ASAN_RT and injected here by env, right before the real java starts.
+# Surefire points JAVA_HOME at this wrapper's directory, so the real JVM comes
+# from PYLOROS_REAL_JAVA instead.
+set -eu
+: "${PYLOROS_ASAN_RT:?}"
+: "${PYLOROS_REAL_JAVA:?}"
+case "$PYLOROS_REAL_JAVA" in
+  */asan-jvm/bin/java) echo "PYLOROS_REAL_JAVA points at this wrapper" >&2; exit 2 ;;
+esac
+case "$(uname -s)" in
+  Darwin) exec env DYLD_INSERT_LIBRARIES="$PYLOROS_ASAN_RT" "$PYLOROS_REAL_JAVA" "$@" ;;
+  *)      exec env LD_PRELOAD="$PYLOROS_ASAN_RT" "$PYLOROS_REAL_JAVA" "$@" ;;
+esac

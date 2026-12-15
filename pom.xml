@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>ie.klatt.pyloros</groupId>
+  <artifactId>pyloros</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>jar</packaging>
+
+  <name>Pyloros for Java</name>
+  <description>Java 17+ binding for the libpyloros remote client C ABI 1.0</description>
+  <url>https://github.com/mateusz-klatt/pyloros-java</url>
+
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
+  <scm>
+    <url>https://github.com/mateusz-klatt/pyloros-java</url>
+    <connection>scm:git:https://github.com/mateusz-klatt/pyloros-java.git</connection>
+  </scm>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- Directory with libpyloros and the JNI bridge built by native/CMakeLists.txt. -->
+    <pyloros.nativeDir>${project.basedir}/build/native</pyloros.nativeDir>
+    <junit.version>5.11.4</junit.version>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <configuration>
+          <compilerArgs>
+            <arg>-Xlint:all</arg>
+            <arg>-Werror</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.2</version>
+        <configuration>
+          <failIfNoTests>true</failIfNoTests>
+          <systemPropertyVariables>
+            <pyloros.test.nativeDir>${pyloros.nativeDir}</pyloros.test.nativeDir>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+  <!-- Sanitizer runs: run-sanitizers.sh sets pyloros.asanRuntime. Only the forked
+       test JVM gets the runtime, through native/asan-jvm/bin/java. -->
+  <profiles>
+    <profile>
+      <id>sanitize</id>
+      <activation>
+        <property><name>pyloros.asanRuntime</name></property>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <jvm>${project.basedir}/native/asan-jvm/bin/java</jvm>
+              <environmentVariables>
+                <PYLOROS_ASAN_RT>${pyloros.asanRuntime}</PYLOROS_ASAN_RT>
+                <PYLOROS_REAL_JAVA>${java.home}/bin/java</PYLOROS_REAL_JAVA>
+                <ASAN_OPTIONS>${pyloros.asanOptions}</ASAN_OPTIONS>
+                <UBSAN_OPTIONS>halt_on_error=1:print_stacktrace=1</UBSAN_OPTIONS>
+              </environmentVariables>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

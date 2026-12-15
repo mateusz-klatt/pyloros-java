@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 import java.io.IOException;
 import java.io.InputStream;

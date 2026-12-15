@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;

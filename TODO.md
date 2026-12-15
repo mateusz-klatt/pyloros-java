@@ -6,6 +6,7 @@
   osx-arm64): rpath/runpath, exported symbols (only `JNI_OnLoad` in the bridge),
   dependencies match the core contract (no exported OpenSSL symbols; the library
   coexists in-process with the platform TLS stack), no absolute build paths.
-* Maven project and JUnit 5 once the groupId and the Java package name are decided.
+* Verify the `ie.klatt` namespace on Maven Central before any publication.
+* Package the native libraries per RID inside or beside the jar, with their SHA-256.
 * Run the contract test against the real libpyloros, not only the test double.
 * Linux sanitizer run (`run-sanitizers.sh` Linux branch has not been executed).

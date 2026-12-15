@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 /**
  * Final outcome of one attempt. Only {@link #VERIFIED} establishes the

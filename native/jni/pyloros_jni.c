@@ -1,4 +1,4 @@
-/* JNI bridge between pyloros.NativeApi and libpyloros ABI 1.0.
+/* JNI bridge between ie.klatt.pyloros.NativeApi and libpyloros ABI 1.0.
  *
  * Rules (docs/c-abi.md in the core repository):
  *  - JNI_OnLoad checks the ABI major and minor before registering any native
@@ -20,7 +20,7 @@
 #include <string.h>
 
 #ifndef PYLOROS_JNI_CLASS
-# define PYLOROS_JNI_CLASS "pyloros/NativeApi"
+# define PYLOROS_JNI_CLASS "ie/klatt/pyloros/NativeApi"
 #endif
 
 #define REQUIRED_MAJOR 1u

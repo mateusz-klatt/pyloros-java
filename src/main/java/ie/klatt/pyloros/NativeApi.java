@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 /**
  * Raw JNI entry points. Bound by {@code RegisterNatives} in the bridge's

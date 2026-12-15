@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;

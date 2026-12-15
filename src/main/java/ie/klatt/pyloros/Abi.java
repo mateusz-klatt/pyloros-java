@@ -1,4 +1,4 @@
-package pyloros;
+package ie.klatt.pyloros;
 
 /** Values from {@code pyloros/pyloros.h}, ABI 1.0. Kept in one place for review. */
 final class Abi {

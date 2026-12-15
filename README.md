@@ -5,8 +5,8 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 `3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`).
 
 **Status: local draft.** It runs only against a test double of libpyloros.
-The Java package name `pyloros` and the Maven coordinates are placeholders until the
-groupId is decided. Nothing here is released.
+Maven coordinates `ie.klatt.pyloros:pyloros:0.1.0-SNAPSHOT`, Java package
+`ie.klatt.pyloros`. Nothing here is released; the Central namespace is not verified yet.
 
 ## Layout
 
@@ -15,8 +15,9 @@ groupId is decided. Nothing here is released.
 | `native/include/pyloros/pyloros.h` | Copy of the frozen header, checked by `run-tests.sh` |
 | `native/jni/pyloros_jni.c` | JNI bridge. `JNI_OnLoad` checks the ABI and binds methods with `RegisterNatives` |
 | `native/mock/pyloros_mock.c` | Scripted libpyloros test double, no network or reader |
-| `src/main/java/pyloros` | Public API: `NativeLibraries`, `RemoteClient`, `AuthenticationRequest`, `PromptHandler`, `AuthenticationResult` |
-| `src/test/java/pyloros/it` | Contract test through the real bridge |
+| `src/main/java/ie/klatt/pyloros` | Public API: `NativeLibraries`, `RemoteClient`, `AuthenticationRequest`, `PromptHandler`, `AuthenticationResult` |
+| `src/test/java/ie/klatt/pyloros` | JUnit 5 contract tests through the real bridge; fresh-JVM probes for loading and ABI checks |
+| `native/asan-jvm/bin/java` | JVM wrapper that injects the ASan runtime for `run-sanitizers.sh` |
 
 ## Use
 
@@ -50,8 +51,9 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 ## Test
 
 ```sh
-JAVA_HOME=/path/to/jdk17 ./run-tests.sh
-JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # native side with ASan+UBSan
+JAVA_HOME=/path/to/jdk17 ./run-tests.sh        # CMake, then mvn verify
+JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # same tests, native side with ASan+UBSan
+# MVN=/path/to/mvn selects a Maven other than the one on PATH
 ```
 
 ## Licence
