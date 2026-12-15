@@ -56,6 +56,13 @@ JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # same tests, native side with AS
 # MVN=/path/to/mvn selects a Maven other than the one on PATH
 ```
 
+## CI
+
+`.github/workflows/ci.yml` runs `run-tests.sh` and `run-sanitizers.sh` on Linux and macOS,
+then SonarQube Cloud (`mateusz-klatt_pyloros-java`) with the JaCoCo report and the JNI
+bridge's compilation database, and requires zero findings and zero open hotspots. The
+Sonar job needs `SONAR_TOKEN` and a same-repository revision.
+
 ## Licence
 
 Apache-2.0. See `LICENSE`.

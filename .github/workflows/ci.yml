@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows waits for a non-pthread test double; see TODO.md.
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Contract tests, JaCoCo and the jar licence check
+        run: ./run-tests.sh
+
+      - name: Same tests with ASan+UBSan in the native code
+        run: ./run-sanitizers.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          name: linux-build
+          path: |
+            target/classes
+            target/test-classes
+            target/site/jacoco/jacoco.xml
+            build/native/compile_commands.json
+          retention-days: 3
+
+  sonar:
+    name: sonar
+    needs: test
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: sonar-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Require credentials for analysis
+        env:
+          TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          HAS_TOKEN: ${{ secrets.SONAR_TOKEN != '' }}
+        run: |
+          if [[ "$TRUSTED" != true || "$HAS_TOKEN" != true ]]; then
+            echo "::error::Sonar needs a trusted same-repository revision and SONAR_TOKEN."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-build
+
+      # The compilation database names absolute paths of the test job's checkout,
+      # which is the same workspace path on every ubuntu runner.
+      - name: Scan and wait for the SonarQube Cloud quality gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >-
+          mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar
+          -Dsonar.scm.revision="$REVISION"
+
+      - name: Require zero findings and zero hotspots awaiting review
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          project=mateusz-klatt_pyloros-java
+          scope="branch=$BRANCH"
+          if [[ -n "$PR_NUMBER" ]]; then
+            scope="pullRequest=$PR_NUMBER"
+          fi
+          api() {
+            local endpoint=$1
+            shift
+            curl --fail --silent --show-error --retry 3 --get "https://sonarcloud.io/api/$endpoint" \
+              --data-urlencode "$scope" "$@"
+          }
+          issues=$(api issues/search --data-urlencode "componentKeys=$project" --data-urlencode ps=1 \
+            --data-urlencode issueStatuses=OPEN,CONFIRMED,ACCEPTED,DEFERRED)
+          jq -se 'if length == 1 and .[0].paging.total == 0 and .[0].issues == [] then "Findings: 0"
+                  else error("Expected zero findings, received " + (.[0].paging.total | tostring)) end' <<<"$issues"
+          hotspots=$(api measures/component --data-urlencode "component=$project" \
+            --data-urlencode metricKeys=security_hotspots_to_review_status)
+          jq -se --arg project "$project" --arg pr "$PR_NUMBER" '
+            if length == 1 and .[0].component.key == $project
+              and (.[0].component.pullRequest // "") == $pr
+              and [.[0].component.measures[] | select(.metric == "security_hotspots_to_review_status").value] == ["0"]
+            then "Hotspots awaiting review: 0"
+            else error("Expected a zero hotspot count for the analyzed project and revision scope") end' <<<"$hotspots"

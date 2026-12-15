@@ -11,3 +11,13 @@
 * When native libraries are bundled, add the core THIRD_PARTY_NOTICES (OpenSSL) to the jar.
 * Run the contract test against the real libpyloros, not only the test double.
 * Linux sanitizer run (`run-sanitizers.sh` Linux branch has not been executed).
+
+# CI
+
+* Windows job: the test double uses pthreads; port it (or build it with MinGW) before
+  adding windows-2022 to the matrix.
+* JaCoCo floors are the measured 84.7% lines / 66.1% branches (2026-12-15, mock only).
+  Add tests for the uncovered paths and raise the floors to 100% like the core.
+* Coverage for the C bridge (gcov) reported to SonarQube Cloud.
+* Separate `hardware-test` workflow: manual, master only, maintainer approval, with its
+  own CI client certificate. Never a CA key in Actions.
