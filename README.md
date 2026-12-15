@@ -6,7 +6,7 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 
 **Status: local draft.** It runs only against a test double of libpyloros.
 Maven coordinates `ie.klatt.pyloros:pyloros:0.1.0-SNAPSHOT`, Java package
-`ie.klatt.pyloros`. Nothing here is released; the Central namespace is not verified yet.
+`ie.klatt.pyloros`. Nothing is released and nothing is published to Maven Central.
 
 ## Layout
 
