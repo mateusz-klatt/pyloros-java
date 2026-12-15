@@ -36,9 +36,11 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 
 * `NativeLibraries.load` needs both files in one directory. On POSIX that directory and
   every parent must be owned by root or the current user and not writable by group or
-  others; each file is a regular file with the expected SHA-256. **Windows ACL checks
-  are not implemented yet**: protect the directory with ACLs. A repeated call must give
-  the same paths and digests.
+  others; each file is a regular file with the expected SHA-256. A shared temporary
+  directory such as `/tmp` (mode 1777) is refused by design: install both libraries in
+  a directory of their own, for example one created with mode 0700 or 0755 under the
+  application's install root. **Windows ACL checks are not implemented yet**: protect
+  the directory with ACLs. A repeated call must give the same paths and digests.
 * `VERIFIED` is reported only after this binding saw its own display ACK succeed.
 * `PromptHandler.display` must return only after the prompt is on screen; throw on failure.
 * A proof that arrived before the display ACK is `EARLY_RESPONSE` unless
