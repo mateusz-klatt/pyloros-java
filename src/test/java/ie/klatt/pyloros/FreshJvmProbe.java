@@ -15,18 +15,26 @@ public final class FreshJvmProbe {
     public static void main(String[] args) throws Exception {
         Path lib = TestNatives.library();
         Path bridge = TestNatives.bridge();
+        Path mockConfig = Path.of(TestNatives.windows() ? "C:\\pyloros\\remote.conf" : "/etc/pyloros/remote.conf");
         switch (args[0]) {
             case "abi-reject" -> {
                 try {
                     TestNatives.load();
                     fail("loaded a library with an unsupported ABI");
                 } catch (UnsatisfiedLinkError e) {
+                    // Verify no part of the API is usable after a failed initialization.
+                    expect(IllegalStateException.class, "open after failed ABI init",
+                            () -> RemoteClient.open(mockConfig));
+                    if (TestNatives.windows()) {
+                        expect(SecurityException.class, "Windows reload must fail permanently",
+                                TestNatives::load);
+                    }
                     System.out.println("probe ok");
                 }
             }
             case "fresh-load" -> {
                 try {
-                    RemoteClient.open(Path.of("/etc/pyloros/remote.conf"));
+                    RemoteClient.open(mockConfig);
                     fail("opened before load");
                 } catch (IllegalStateException expected) {
                     // not loaded yet
@@ -38,7 +46,7 @@ public final class FreshJvmProbe {
                     // digest mismatch, nothing loaded
                 }
                 TestNatives.load();
-                RemoteClient.open(Path.of("/etc/pyloros/remote.conf")).close();
+                RemoteClient.open(mockConfig).close();
                 System.out.println("probe ok");
             }
             case "loader-checks" -> {
@@ -88,6 +96,18 @@ public final class FreshJvmProbe {
                 () -> NativeLibraries.load(lib, "zz".repeat(32), bridge, bridgeSha));
         expect(IllegalArgumentException.class, "digest too short",
                 () -> NativeLibraries.load(lib, "00".repeat(31), bridge, bridgeSha));
+        if (TestNatives.windows()) {
+            expect(SecurityException.class, "UNC library path",
+                    () -> NativeLibraries.load(Path.of("\\\\server\\share\\pyloros.dll"), libSha,
+                            Path.of("\\\\server\\share\\pyloros_jni.dll"), bridgeSha));
+            expect(SecurityException.class, "extended prefix path",
+                    () -> NativeLibraries.load(Path.of("\\\\?\\C:\\pyloros\\pyloros.dll"), libSha,
+                            Path.of("\\\\?\\C:\\pyloros\\pyloros_jni.dll"), bridgeSha));
+            expect(SecurityException.class, "missing directory",
+                    () -> NativeLibraries.load(dir.resolve("missing").resolve(name), libSha,
+                            dir.resolve("missing").resolve(bridgeName), bridgeSha));
+            return;
+        }
         expect(SecurityException.class, "missing directory",
                 () -> NativeLibraries.load(dir.resolve("missing").resolve(name), libSha,
                         dir.resolve("missing").resolve(bridgeName), bridgeSha));

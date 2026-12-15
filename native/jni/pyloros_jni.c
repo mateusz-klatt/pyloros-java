@@ -14,10 +14,27 @@
  */
 #include <jni.h>
 #include <pyloros/pyloros.h>
+#ifdef _WIN32
+# include "pyloros_win_loader.h"
+#endif
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+# include <wchar.h>
+#endif
+
+#ifdef _WIN32
+# define PYLOROS_REQUIRE_API(api_var, err_ret)                       \
+     const pyloros_api_table *(api_var) = pyloros_win_get_api();     \
+     if ((api_var) == NULL)                                          \
+         return (err_ret)
+# define PYLOROS_FN(api_var, name) ((api_var)->name)
+#else
+# define PYLOROS_REQUIRE_API(api_var, err_ret) ((void)0)
+# define PYLOROS_FN(api_var, name) pyloros_##name
+#endif
 
 #ifndef PYLOROS_JNI_CLASS
 # define PYLOROS_JNI_CLASS "ie/klatt/pyloros/NativeApi"
@@ -78,7 +95,8 @@ static jint JNICALL j_abi_version(JNIEnv *env, jclass cls)
 {
     (void)env;
     (void)cls;
-    return (jint)pyloros_abi_version();
+    PYLOROS_REQUIRE_API(api, 0);
+    return (jint)PYLOROS_FN(api, abi_version)();
 }
 
 static jint JNICALL j_client_open(JNIEnv *env, jclass cls, jbyteArray path, jlongArray out)
@@ -86,17 +104,18 @@ static jint JNICALL j_client_open(JNIEnv *env, jclass cls, jbyteArray path, jlon
     (void)cls;
     if (!store_long(env, out, 0))
         return PYLOROS_E_ARGUMENT;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uint8_t *p = NULL;
     uint32_t n = 0;
     if (!copy_bytes(env, path, &p, &n, 4096))
         return PYLOROS_E_ARGUMENT;
     pyloros_client_t client = 0;
-    pyloros_rc_t rc = pyloros_client_open_remote(p, n, &client);
+    pyloros_rc_t rc = PYLOROS_FN(api, client_open_remote)(p, n, &client);
     clear_free(p, n);
     if (rc != PYLOROS_OK)
         return rc;
     if (client == 0 || client > (uintptr_t)INT64_MAX) {
-        pyloros_client_release(client);
+        PYLOROS_FN(api, client_release)(client);
         return PYLOROS_E_INTERNAL;
     }
     store_long(env, out, (jlong)client);
@@ -110,6 +129,7 @@ static jint JNICALL j_attempt_start(JNIEnv *env, jclass cls, jlong client, jint 
     (void)cls;
     if (!store_long(env, out, 0))
         return PYLOROS_E_ARGUMENT;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t c;
     if (!to_token(client, &c))
         return PYLOROS_E_HANDLE;
@@ -158,10 +178,10 @@ static jint JNICALL j_attempt_start(JNIEnv *env, jclass cls, jlong client, jint 
     in.allowed_profiles = (uint32_t)allowed;
 
     pyloros_attempt_t attempt = 0;
-    rc = pyloros_attempt_start(c, &in, &attempt);
+    rc = PYLOROS_FN(api, attempt_start)(c, &in, &attempt);
     if (rc == PYLOROS_OK) {
         if (attempt == 0 || attempt > (uintptr_t)INT64_MAX) {
-            pyloros_attempt_release(attempt);
+            PYLOROS_FN(api, attempt_release)(attempt);
             rc = PYLOROS_E_INTERNAL;
         } else {
             store_long(env, out, (jlong)attempt);
@@ -178,6 +198,7 @@ done:
 static jint JNICALL j_attempt_poll(JNIEnv *env, jclass cls, jlong attempt, jintArray out)
 {
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t a;
     if (out == NULL || (*env)->GetArrayLength(env, out) < 4)
         return PYLOROS_E_ARGUMENT;
@@ -186,7 +207,7 @@ static jint JNICALL j_attempt_poll(JNIEnv *env, jclass cls, jlong attempt, jintA
     pyloros_result_v1 r;
     memset(&r, 0, sizeof r);
     r.struct_size = (uint32_t)sizeof r;
-    pyloros_rc_t rc = pyloros_attempt_poll(a, &r);
+    pyloros_rc_t rc = PYLOROS_FN(api, attempt_poll)(a, &r);
     if (rc != PYLOROS_OK)
         return rc;
     jint v[4] = {(jint)r.state, (jint)r.key_index, (jint)r.profile, (jint)r.flags};
@@ -198,6 +219,7 @@ static jint JNICALL j_attempt_get_prompt(JNIEnv *env, jclass cls, jlong attempt,
                                          jintArray sizes, jbyteArray dns, jbyteArray code)
 {
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t a;
     if (ids == NULL || sizes == NULL || dns == NULL || code == NULL ||
         (*env)->GetArrayLength(env, ids) < 2 || (*env)->GetArrayLength(env, sizes) < 2 ||
@@ -208,7 +230,7 @@ static jint JNICALL j_attempt_get_prompt(JNIEnv *env, jclass cls, jlong attempt,
     pyloros_prompt_v1 p;
     memset(&p, 0, sizeof p);
     p.struct_size = (uint32_t)sizeof p;
-    pyloros_rc_t rc = pyloros_attempt_get_prompt(a, &p);
+    pyloros_rc_t rc = PYLOROS_FN(api, attempt_get_prompt)(a, &p);
     if (rc != PYLOROS_OK)
         return rc;
     /* Check declared lengths against the fixed buffers before copying anything. */
@@ -227,53 +249,110 @@ static jint JNICALL j_attempt_ack(JNIEnv *env, jclass cls, jlong attempt, jlong 
 {
     (void)env;
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t a;
     if (!to_token(attempt, &a))
         return PYLOROS_E_HANDLE;
-    return pyloros_attempt_ack_prompt(a, (uint64_t)prompt_id);
+    return PYLOROS_FN(api, attempt_ack_prompt)(a, (uint64_t)prompt_id);
 }
 
 static jint JNICALL j_attempt_cancel(JNIEnv *env, jclass cls, jlong attempt)
 {
     (void)env;
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t a;
     if (!to_token(attempt, &a))
         return PYLOROS_E_HANDLE;
-    return pyloros_attempt_cancel(a);
+    return PYLOROS_FN(api, attempt_cancel)(a);
 }
 
 static jint JNICALL j_attempt_release(JNIEnv *env, jclass cls, jlong attempt)
 {
     (void)env;
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t a;
     if (!to_token(attempt, &a))
         return PYLOROS_E_HANDLE;
-    return pyloros_attempt_release(a);
+    return PYLOROS_FN(api, attempt_release)(a);
 }
 
 static jint JNICALL j_client_close(JNIEnv *env, jclass cls, jlong client, jint max_wait_ms)
 {
     (void)env;
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t c;
     if (!to_token(client, &c))
         return PYLOROS_E_HANDLE;
     if (max_wait_ms < 0)
         return PYLOROS_E_ARGUMENT;
-    return pyloros_client_close(c, (uint32_t)max_wait_ms);
+    return PYLOROS_FN(api, client_close)(c, (uint32_t)max_wait_ms);
 }
 
 static jint JNICALL j_client_release(JNIEnv *env, jclass cls, jlong client)
 {
     (void)env;
     (void)cls;
+    PYLOROS_REQUIRE_API(api, PYLOROS_E_INTERNAL);
     uintptr_t c;
     if (!to_token(client, &c))
         return PYLOROS_E_HANDLE;
-    return pyloros_client_release(c);
+    return PYLOROS_FN(api, client_release)(c);
 }
+
+#ifdef _WIN32
+static wchar_t *copy_jstring_wide(JNIEnv *env, jstring src)
+{
+    if (src == NULL)
+        return NULL;
+    jsize len = (*env)->GetStringLength(env, src);
+    if (len <= 0 || len > 4096)
+        return NULL;
+    _Static_assert(sizeof(wchar_t) == sizeof(jchar), "Windows wchar_t must match jchar");
+    wchar_t *buf = (wchar_t *)malloc(((size_t)len + 1u) * sizeof(wchar_t));
+    if (buf == NULL)
+        return NULL;
+    (*env)->GetStringRegion(env, src, 0, len, (jchar *)buf);
+    if ((*env)->ExceptionCheck(env)) {
+        free(buf);
+        return NULL;
+    }
+    for (jsize i = 0; i < len; ++i) {
+        if (buf[i] == L'\0') {
+            free(buf);
+            return NULL;
+        }
+    }
+    buf[len] = L'\0';
+    return buf;
+}
+
+static jint JNICALL j_load_core(JNIEnv *env, jclass cls, jstring bridge_path,
+                                jstring core_path, jbyteArray core_sha256)
+{
+    (void)cls;
+    wchar_t *bridge_w = copy_jstring_wide(env, bridge_path);
+    wchar_t *core_w = copy_jstring_wide(env, core_path);
+    uint8_t *sha = NULL;
+    uint32_t sha_len = 0;
+    int rc;
+
+    if (bridge_w != NULL && core_w != NULL &&
+        copy_bytes(env, core_sha256, &sha, &sha_len, 32u) && sha_len == 32u) {
+        rc = pyloros_win_load_core(bridge_w, core_w, sha);
+    } else {
+        /* Invalid arguments after bridge load still poison this bridge instance. */
+        rc = pyloros_win_load_core(NULL, NULL, NULL);
+    }
+
+    clear_free(sha, sha_len);
+    free(core_w);
+    free(bridge_w);
+    return (jint)rc;
+}
+#endif
 
 /* JNI specifies void * for fnPtr. Limit the function pointer conversion
  * extension to this registration table and keep strict C11 checks elsewhere. */
@@ -291,14 +370,19 @@ static const JNINativeMethod methods[] = {
     {"attemptRelease", "(J)I", (void *)j_attempt_release},
     {"clientClose", "(JI)I", (void *)j_client_close},
     {"clientRelease", "(J)I", (void *)j_client_release},
+#ifdef _WIN32
+    {"loadCore", "(Ljava/lang/String;Ljava/lang/String;[B)I", (void *)j_load_core},
+#endif
 };
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     (void)reserved;
+#ifndef _WIN32
     uint32_t v = pyloros_abi_version();
     if ((v >> 16) != (REQUIRED_ABI >> 16) || v < REQUIRED_ABI)
         return JNI_ERR;
+#endif
     JNIEnv *env = NULL;
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
         return JNI_ERR;

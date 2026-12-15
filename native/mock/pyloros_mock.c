@@ -12,7 +12,14 @@
 #define PYLOROS_BUILDING_LIBRARY 1
 #include <pyloros/pyloros.h>
 
-#include <pthread.h>
+#ifdef _WIN32
+# ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+# endif
+# include <windows.h>
+#else
+# include <pthread.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,17 +75,46 @@ struct slot {
     pyloros_result_v1 terminal; /* state 0 while unresolved */
 };
 
+#ifdef _WIN32
+static SRWLOCK g_lock = SRWLOCK_INIT;
+static void lock_slots(void) { AcquireSRWLockExclusive(&g_lock); }
+static void unlock_slots(void) { ReleaseSRWLockExclusive(&g_lock); }
+#else
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_slots(void) { pthread_mutex_lock(&g_lock); }
+static void unlock_slots(void) { pthread_mutex_unlock(&g_lock); }
+#endif
 static struct slot g_slots[MAX_SLOTS];
 static uint64_t g_next_gen = 1;
 static uint64_t g_next_prompt = 0x5150;
 
 static uint32_t mock_abi(void)
 {
+#ifdef _WIN32
+    char buf[64];
+    DWORD n = GetEnvironmentVariableA("PYLOROS_MOCK_ABI", buf, (DWORD)sizeof buf);
+    if (n > 0 && n < sizeof buf)
+        return (uint32_t)strtoul(buf, NULL, 0);
+    return PYLOROS_ABI_V1_0;
+#else
     const char *v = getenv("PYLOROS_MOCK_ABI");
     if (v && *v)
         return (uint32_t)strtoul(v, NULL, 0);
     return PYLOROS_ABI_V1_0;
+#endif
+}
+
+static int is_absolute_mock_path(const uint8_t *path, uint32_t size)
+{
+#ifdef _WIN32
+    if (size < 3u)
+        return 0;
+    int upper = path[0] >= 'A' && path[0] <= 'Z';
+    int lower = path[0] >= 'a' && path[0] <= 'z';
+    return (upper || lower) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+#else
+    return size > 0u && path[0] == '/';
+#endif
 }
 
 static uintptr_t make_token(uint32_t slot, uint32_t type, uint64_t gen)
@@ -202,18 +238,19 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_client_open_remote(
     if (out == NULL)
         return PYLOROS_E_ARGUMENT;
     *out = 0;
-    if (path == NULL || size == 0 || size > 4096 || path[0] != '/' || !utf8_valid(path, size))
+    if (path == NULL || size == 0 || size > 4096 || !is_absolute_mock_path(path, size) || !utf8_valid(path, size))
         return PYLOROS_E_ARGUMENT;
-    if (size >= 12 && memcmp(path + size - 12, "/bad-ca.conf", 12) == 0)
+    if (size >= 12 && (memcmp(path + size - 12, "/bad-ca.conf", 12) == 0 ||
+                       memcmp(path + size - 12, "\\bad-ca.conf", 12) == 0))
         return PYLOROS_E_CONFIG;
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int s = alloc_slot(TYPE_CLIENT);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_CAPACITY;
     }
     *out = make_token((uint32_t)s, TYPE_CLIENT, g_slots[s].gen);
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return PYLOROS_OK;
 }
 
@@ -260,19 +297,19 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
     if (!parse_scenario(in->account_utf8.data, in->account_utf8.size, &sc, &arg))
         sc = SC_VERIFY;
 
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int c = lookup(client, TYPE_CLIENT);
     if (c < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     if (g_slots[c].closed) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_CLOSED;
     }
     int s = alloc_slot(TYPE_ATTEMPT);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_CAPACITY;
     }
     struct slot *a = &g_slots[s];
@@ -288,7 +325,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
         *out = (uintptr_t)0x8000000000000000ull | make_token((uint32_t)s, TYPE_ATTEMPT, a->gen);
     else
         *out = make_token((uint32_t)s, TYPE_ATTEMPT, a->gen);
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return PYLOROS_OK;
 }
 
@@ -377,15 +414,15 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(
 {
     if (out == NULL || out->struct_size != sizeof(pyloros_result_v1))
         return out == NULL ? PYLOROS_E_ARGUMENT : PYLOROS_E_ABI;
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int s = lookup_attempt(attempt);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     struct slot *a = &g_slots[s];
     if (a->sc == SC_POLL_ERROR) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_INTERNAL;
     }
     advance(a);
@@ -398,7 +435,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(
         out->flags = 0;
         out->reserved = 0;
     }
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return PYLOROS_OK;
 }
 
@@ -409,10 +446,10 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(
         return PYLOROS_E_ARGUMENT;
     if (out->struct_size != sizeof(pyloros_prompt_v1))
         return PYLOROS_E_ABI;
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int s = lookup_attempt(attempt);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     struct slot *a = &g_slots[s];
@@ -448,17 +485,17 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(
             set_terminal(a, PYLOROS_VERIFIED, key, a->key_profiles[key], 0);
         }
     }
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return rc;
 }
 
 PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_ack_prompt(
     pyloros_attempt_t attempt, uint64_t prompt_id) PYLOROS_NOTHROW
 {
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int s = lookup_attempt(attempt);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     struct slot *a = &g_slots[s];
@@ -475,16 +512,16 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_ack_prompt(
         uint32_t key = a->arg < a->key_count ? a->arg : 0;
         set_terminal(a, PYLOROS_VERIFIED, key, a->key_profiles[key], 0);
     }
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return rc;
 }
 
 PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_cancel(pyloros_attempt_t attempt) PYLOROS_NOTHROW
 {
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int s = lookup_attempt(attempt);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     struct slot *a = &g_slots[s];
@@ -493,16 +530,16 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_cancel(pyloros_attempt_t a
         rc = PYLOROS_E_RESOLVED;
     else
         set_terminal(a, PYLOROS_CANCELLED, PYLOROS_NO_KEY, 0, 0);
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return rc;
 }
 
 PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_release(pyloros_attempt_t attempt) PYLOROS_NOTHROW
 {
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int s = lookup_attempt(attempt);
     if (s < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     struct slot *a = &g_slots[s];
@@ -510,7 +547,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_release(pyloros_attempt_t 
         set_terminal(a, PYLOROS_CANCELLED, PYLOROS_NO_KEY, 0, 0);
     finish_attempt_refs(a);
     memset(a, 0, sizeof *a);
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return PYLOROS_OK;
 }
 
@@ -518,24 +555,24 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_client_close(
     pyloros_client_t client, uint32_t max_wait_ms) PYLOROS_NOTHROW
 {
     (void)max_wait_ms; /* The mock never blocks; outstanding work is reported at once. */
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int c = lookup(client, TYPE_CLIENT);
     if (c < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     g_slots[c].closed = 1;
     pyloros_rc_t rc = g_slots[c].refs == 0 ? PYLOROS_OK : PYLOROS_E_DRAIN_TIMEOUT;
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return rc;
 }
 
 PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_client_release(pyloros_client_t client) PYLOROS_NOTHROW
 {
-    pthread_mutex_lock(&g_lock);
+    lock_slots();
     int c = lookup(client, TYPE_CLIENT);
     if (c < 0) {
-        pthread_mutex_unlock(&g_lock);
+        unlock_slots();
         return PYLOROS_E_HANDLE;
     }
     /* Invalidate the token; attempts keep the slot alive until they are released. */
@@ -543,6 +580,6 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_client_release(pyloros_client_t cl
         memset(&g_slots[c], 0, sizeof g_slots[c]);
     else
         g_slots[c].type = 0xff;
-    pthread_mutex_unlock(&g_lock);
+    unlock_slots();
     return PYLOROS_OK;
 }

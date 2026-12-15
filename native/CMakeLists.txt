@@ -16,15 +16,21 @@ else()
 endif()
 
 # Test double with the real library's file name, so the loader path is the same.
-# PYLOROS_REAL_LIBRARY=/path/to/libpyloros.{so,dylib} links the bridge against a real
+# PYLOROS_REAL_LIBRARY=/path/to/libpyloros.{so,dylib} or pyloros.dll uses a real
 # build instead, copied next to the bridge under the same file name.
 set(PYLOROS_REAL_LIBRARY "" CACHE FILEPATH "Real libpyloros to test against")
 if(PYLOROS_REAL_LIBRARY)
   set(PYLOROS_BUILD_MOCK OFF)
-  set(real_copy "${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}pyloros${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  if(WIN32)
+    set(real_copy "${CMAKE_BINARY_DIR}/pyloros.dll")
+  else()
+    set(real_copy "${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}pyloros${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  endif()
   configure_file("${PYLOROS_REAL_LIBRARY}" "${real_copy}" COPYONLY)
-  add_library(pyloros SHARED IMPORTED)
-  set_target_properties(pyloros PROPERTIES IMPORTED_LOCATION "${real_copy}")
+  if(NOT WIN32)
+    add_library(pyloros SHARED IMPORTED)
+    set_target_properties(pyloros PROPERTIES IMPORTED_LOCATION "${real_copy}")
+  endif()
 else()
   option(PYLOROS_BUILD_MOCK "Build the libpyloros test double" ON)
 endif()
@@ -32,31 +38,88 @@ if(PYLOROS_BUILD_MOCK)
   add_library(pyloros SHARED mock/pyloros_mock.c)
   target_include_directories(pyloros PRIVATE include)
   target_compile_options(pyloros PRIVATE ${PYLOROS_WARNINGS})
-  find_package(Threads REQUIRED)
-  target_link_libraries(pyloros PRIVATE Threads::Threads)
-  if(APPLE)
-    set_target_properties(pyloros PROPERTIES INSTALL_NAME_DIR "@rpath")
+  if(WIN32)
+    set_target_properties(pyloros PROPERTIES
+      PREFIX ""
+      OUTPUT_NAME "pyloros")
+  else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(pyloros PRIVATE Threads::Threads)
+    if(APPLE)
+      set_target_properties(pyloros PROPERTIES INSTALL_NAME_DIR "@rpath")
+    endif()
   endif()
 endif()
 
-# The bridge links libpyloros and finds it next to itself.
-add_library(pyloros_jni SHARED jni/pyloros_jni.c)
-target_include_directories(pyloros_jni PRIVATE include ${JNI_INCLUDE_DIRS})
-target_compile_options(pyloros_jni PRIVATE ${PYLOROS_WARNINGS})
-target_link_libraries(pyloros_jni PRIVATE pyloros)
-option(PYLOROS_COVERAGE "Measure JNI bridge coverage with GCC" OFF)
-if(PYLOROS_COVERAGE)
-  if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
-    message(FATAL_ERROR "PYLOROS_COVERAGE requires GCC and gcov")
+# On POSIX the bridge links libpyloros directly and finds it next to itself ($ORIGIN / @loader_path).
+# On Windows pyloros_jni.dll imports ONLY Windows system DLLs (never pyloros.dll), links with
+# /DEPENDENTLOADFLAG:0x800, and dynamically verifies + loads pyloros.dll via LoadLibraryExW.
+if(WIN32)
+  add_library(pyloros_jni SHARED
+    jni/pyloros_jni.c
+    jni/pyloros_win_loader.c
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/pyloros_jni.def")
+  target_include_directories(pyloros_jni PRIVATE include jni ${JNI_INCLUDE_DIRS})
+  target_compile_options(pyloros_jni PRIVATE ${PYLOROS_WARNINGS})
+  target_link_libraries(pyloros_jni PRIVATE advapi32 bcrypt)
+  set_target_properties(pyloros_jni PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "pyloros_jni")
+  set_property(TARGET pyloros_jni APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/pyloros_jni.def")
+  if(MSVC)
+    target_link_options(pyloros_jni PRIVATE "/DEPENDENTLOADFLAG:0x800")
+  elseif(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    target_link_options(pyloros_jni PRIVATE "LINKER:--exclude-libs,ALL")
   endif()
-  target_compile_options(pyloros_jni PRIVATE --coverage -fprofile-update=atomic)
-  target_link_options(pyloros_jni PRIVATE --coverage)
-endif()
-if(APPLE)
-  set_target_properties(pyloros_jni PROPERTIES
-    BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
-elseif(UNIX)
-  set_target_properties(pyloros_jni PROPERTIES
-    BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
-  target_link_options(pyloros_jni PRIVATE "LINKER:--no-undefined")
+  if(PYLOROS_REAL_LIBRARY)
+    add_custom_command(TARGET pyloros_jni POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${PYLOROS_REAL_LIBRARY}" "$<TARGET_FILE_DIR:pyloros_jni>/pyloros.dll")
+  endif()
+
+  include(CTest)
+  if(BUILD_TESTING)
+    option(PYLOROS_REQUIRE_SYSTEM_DLLS_ONLY
+      "Require pyloros_jni.dll to import only Windows system DLLs (for static CRT release builds)"
+      OFF)
+    set(PYLOROS_SYSTEM_DLLS_ONLY OFF)
+    if(PYLOROS_REQUIRE_SYSTEM_DLLS_ONLY
+        OR CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded$")
+      set(PYLOROS_SYSTEM_DLLS_ONLY ON)
+    endif()
+    set(PYLOROS_EXPECT_DEPENDENT_LOAD_FLAG OFF)
+    if(MSVC)
+      set(PYLOROS_EXPECT_DEPENDENT_LOAD_FLAG ON)
+    endif()
+    get_filename_component(PYLOROS_C_TOOL_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+    add_test(NAME verify_windows_bridge
+      COMMAND "${CMAKE_COMMAND}"
+        "-DMODULE=$<TARGET_FILE:pyloros_jni>"
+        "-DCOMPILER_DIR=${PYLOROS_C_TOOL_DIR}"
+        "-DSYSTEM_DLLS_ONLY=${PYLOROS_SYSTEM_DLLS_ONLY}"
+        "-DREQUIRE_DEPENDENT_LOAD_FLAG=${PYLOROS_EXPECT_DEPENDENT_LOAD_FLAG}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_windows_bridge.cmake")
+  endif()
+else()
+  add_library(pyloros_jni SHARED jni/pyloros_jni.c)
+  target_include_directories(pyloros_jni PRIVATE include ${JNI_INCLUDE_DIRS})
+  target_compile_options(pyloros_jni PRIVATE ${PYLOROS_WARNINGS})
+  target_link_libraries(pyloros_jni PRIVATE pyloros)
+  option(PYLOROS_COVERAGE "Measure JNI bridge coverage with GCC" OFF)
+  if(PYLOROS_COVERAGE)
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+      message(FATAL_ERROR "PYLOROS_COVERAGE requires GCC and gcov")
+    endif()
+    target_compile_options(pyloros_jni PRIVATE --coverage -fprofile-update=atomic)
+    target_link_options(pyloros_jni PRIVATE --coverage)
+  endif()
+  if(APPLE)
+    set_target_properties(pyloros_jni PROPERTIES
+      BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
+  elseif(UNIX)
+    set_target_properties(pyloros_jni PROPERTIES
+      BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+    target_link_options(pyloros_jni PRIVATE "LINKER:--no-undefined")
+  endif()
 endif()

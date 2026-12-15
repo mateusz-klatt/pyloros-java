@@ -2,12 +2,24 @@ package ie.klatt.pyloros;
 
 /**
  * Raw JNI entry points. Bound by {@code RegisterNatives} in the bridge's
- * {@code JNI_OnLoad}, which first checks the ABI version. Every method
- * returns a {@code pyloros_rc_t}. Handles are positive {@code long} tokens.
- * Package-private: only {@link RemoteClient} and {@link Attempt} call these.
+ * {@code JNI_OnLoad}. On POSIX {@code JNI_OnLoad} checks the ABI version
+ * immediately; on Windows {@link #loadCore} verifies the bridge and core
+ * before binding the core function table and checking the ABI. Every method
+ * returns a {@code pyloros_rc_t} (except {@link #abiVersion} and
+ * {@link #loadCore}). Handles are positive {@code long} tokens.
+ * Package-private: only {@link NativeLibraries}, {@link RemoteClient} and
+ * {@link Attempt} call these.
  */
 final class NativeApi {
     private NativeApi() {}
+
+    /**
+     * Windows only: verifies the loaded bridge's raw ACL/identity and
+     * independently verifies, hashes, loads ({@code LOAD_LIBRARY_SEARCH_SYSTEM32}),
+     * identity-checks, binds, and ABI-checks {@code pyloros.dll}.
+     * Returns {@code 0} on success or a negative {@code PYLOROS_WIN_ERR_*} code.
+     */
+    static native int loadCore(String bridgePath, String corePath, byte[] coreSha256);
 
     static native int abiVersion();
 

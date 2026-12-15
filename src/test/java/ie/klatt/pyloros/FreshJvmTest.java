@@ -20,7 +20,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** Runs {@link FreshJvmProbe} in child JVMs, with the mock's ABI overridden where needed. */
 class FreshJvmTest {
     private static String run(String mode, String abi) throws IOException, InterruptedException {
-        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        Path java = Path.of(System.getProperty("java.home"), "bin",
+                TestNatives.windows() ? "java.exe" : "java");
         List<String> cmd = new ArrayList<>();
         // In a sanitizer run the child needs the ASan runtime as well. env sets it
         // after exec, so a SIP-protected launcher cannot strip it on macOS.

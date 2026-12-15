@@ -18,15 +18,25 @@ final class TestNatives {
         return Path.of(d).toAbsolutePath().normalize();
     }
 
+    static boolean windows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
     private static boolean mac() {
-        return System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
     }
 
     static Path library() {
+        if (windows()) {
+            return dir().resolve("pyloros.dll");
+        }
         return dir().resolve(mac() ? "libpyloros.dylib" : "libpyloros.so");
     }
 
     static Path bridge() {
+        if (windows()) {
+            return dir().resolve("pyloros_jni.dll");
+        }
         return dir().resolve(mac() ? "libpyloros_jni.dylib" : "libpyloros_jni.so");
     }
 
