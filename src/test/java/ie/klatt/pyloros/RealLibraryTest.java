@@ -460,7 +460,10 @@ class RealLibraryTest {
             try (var ch = Files.newByteChannel(p.clientKey,
                     Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
-                ch.write(ByteBuffer.wrap(pem));
+                ByteBuffer buf = ByteBuffer.wrap(pem);
+                while (buf.hasRemaining()) {
+                    ch.write(buf);
+                }
             }
             return p;
         }
