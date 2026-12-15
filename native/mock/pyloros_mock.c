@@ -33,7 +33,8 @@ enum scenario {
     SC_BAD_PROFILE,   /* VERIFIED with a profile that differs from the key */
     SC_UNKNOWN_FLAG,  /* VERIFIED with an unknown result flag */
     SC_UNKNOWN_STATE, /* successful poll with a future state value */
-    SC_BIG_HANDLE     /* attempt token above INT64_MAX */
+    SC_BIG_HANDLE,    /* attempt token above INT64_MAX */
+    SC_OUTSIDE_MASK   /* VERIFIED with an enrolled key whose profile is not allowed */
 };
 
 struct slot {
@@ -47,6 +48,7 @@ struct slot {
     uint32_t arg;
     uint32_t key_count;
     uint32_t key_profiles[16];
+    uint32_t allowed;
     int polls;
     int prompt_ready;
     int prompt_read;
@@ -132,6 +134,7 @@ static int parse_scenario(const uint8_t *a, uint32_t n, enum scenario *sc, uint3
         {"bad-code", SC_BAD_CODE}, {"bad-dns", SC_BAD_DNS}, {"bad-index", SC_BAD_INDEX},
         {"bad-profile", SC_BAD_PROFILE}, {"unknown-flag", SC_UNKNOWN_FLAG},
         {"unknown-state", SC_UNKNOWN_STATE}, {"big-handle", SC_BIG_HANDLE},
+        {"outside-mask", SC_OUTSIDE_MASK},
     };
     char buf[64];
     if (n < 5 || n >= sizeof buf || memcmp(a, "mock:", 5) != 0)
@@ -264,6 +267,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
     a->key_count = in->key_count;
     for (uint32_t i = 0; i < in->key_count; ++i)
         a->key_profiles[i] = in->keys[i].profile;
+    a->allowed = in->allowed_profiles;
     g_slots[c].refs++;
     if (sc == SC_BIG_HANDLE)
         *out = (uintptr_t)0x8000000000000000ull | make_token((uint32_t)s, TYPE_ATTEMPT, a->gen);
@@ -334,6 +338,16 @@ static void advance(struct slot *a)
     case SC_UNKNOWN_FLAG:
         set_terminal(a, PYLOROS_VERIFIED, key, a->key_profiles[key], 2);
         break;
+    case SC_OUTSIDE_MASK: {
+        uint32_t k = 0;
+        while (k < a->key_count && (a->key_profiles[k] & a->allowed) != 0)
+            ++k;
+        if (k == a->key_count)
+            set_terminal(a, PYLOROS_INTERNAL_ERROR, PYLOROS_NO_KEY, 0, 0);
+        else
+            set_terminal(a, PYLOROS_VERIFIED, k, a->key_profiles[k], 0);
+        break;
+    }
     default: /* SC_HANG, SC_BAD_CODE, SC_BAD_DNS stay pending */
         break;
     }

@@ -45,6 +45,7 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 
 ```sh
 JAVA_HOME=/path/to/jdk17 ./run-tests.sh
+JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # native side with ASan+UBSan
 ```
 
 ## Licence

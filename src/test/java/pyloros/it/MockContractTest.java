@@ -129,6 +129,11 @@ public final class MockContractTest {
             AuthenticationResult r = client.authenticate(q, p -> {});
             expect(r.isVerified() && r.profile().orElseThrow() == Profile.MASTERCARD_CDA, "got " + r);
         });
+        check("verified key outside the allowed profiles -> CONTRACT_ERROR", () -> {
+            // Key 1 (CDA) is enrolled but only PIV is allowed; the mock reports it anyway.
+            AuthenticationResult r = client.authenticate(req("mock:outside-mask", KEY0, EMV), p -> {});
+            expect(r.outcome() == Outcome.CONTRACT_ERROR && !r.isVerified(), "got " + r);
+        });
         check("interrupt cancels a hanging attempt", () -> {
             AtomicReference<AuthenticationResult> res = new AtomicReference<>();
             AtomicReference<Boolean> flag = new AtomicReference<>();
