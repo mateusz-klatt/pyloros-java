@@ -4,9 +4,9 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 (`include/pyloros/pyloros.h` in the core repository, frozen at SHA-256
 `3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`).
 
-**Status: local draft.** It runs only against a test double of libpyloros.
+**Status: early preview.** It runs only against a test double of libpyloros.
 Maven coordinates `ie.klatt.pyloros:pyloros:0.1.0-SNAPSHOT`, Java package
-`ie.klatt.pyloros`. Nothing here is released; the Central namespace is not verified yet.
+`ie.klatt.pyloros`. Nothing is released and nothing is published to Maven Central.
 
 ## Layout
 
@@ -36,9 +36,11 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 
 * `NativeLibraries.load` needs both files in one directory. On POSIX that directory and
   every parent must be owned by root or the current user and not writable by group or
-  others; each file is a regular file with the expected SHA-256. **Windows ACL checks
-  are not implemented yet**: protect the directory with ACLs. A repeated call must give
-  the same paths and digests.
+  others; each file is a regular file with the expected SHA-256. A shared temporary
+  directory such as `/tmp` (mode 1777) is refused by design: install both libraries in
+  a directory of their own, for example one created with mode 0700 or 0755 under the
+  application's install root. **Windows ACL checks are not implemented yet**: protect
+  the directory with ACLs. A repeated call must give the same paths and digests.
 * `VERIFIED` is reported only after this binding saw its own display ACK succeed.
 * `PromptHandler.display` must return only after the prompt is on screen; throw on failure.
 * A proof that arrived before the display ACK is `EARLY_RESPONSE` unless
