@@ -78,6 +78,7 @@ final class Attempt implements AutoCloseable {
         long started = System.nanoTime();
         long sleep = POLL_MIN_NANOS;
         long shownId = 0;
+        boolean acked = false;
         boolean cancelRequested = false;
         int[] r = new int[4];
         while (true) {
@@ -91,7 +92,7 @@ final class Attempt implements AutoCloseable {
             }
             int state = r[0];
             if (state != Abi.PENDING && state != Abi.PROMPT) {
-                return terminal(r);
+                return terminal(r, acked);
             }
             if (state == Abi.PROMPT && shownId == 0 && !cancelRequested) {
                 Prompt prompt = readPrompt();
@@ -103,6 +104,13 @@ final class Attempt implements AutoCloseable {
                     shownId = prompt.id;
                     try {
                         handler.display(prompt);
+                    } catch (InterruptedException e) {
+                        // Interrupted while showing: keep the status and cancel, then
+                        // let the native terminal state settle the race.
+                        Thread.currentThread().interrupt();
+                        cancelRequested = true;
+                        cancel();
+                        continue;
                     } catch (Exception e) {
                         cancel();
                         return AuthenticationResult.failed(Outcome.DISPLAY_FAILED);
@@ -110,11 +118,20 @@ final class Attempt implements AutoCloseable {
                         cancel();
                         throw e;
                     }
+                    // A cancel that arrived while the UI was showing wins over the ACK.
+                    if (cancelled.getAsBoolean()) {
+                        cancelRequested = true;
+                        cancel();
+                        continue;
+                    }
                     int ack = NativeApi.attemptAck(handle.token(), prompt.id);
-                    if (ack != Abi.OK && ack != Abi.E_RESOLVED) {
+                    if (ack == Abi.OK) {
+                        acked = true;
+                    } else if (ack != Abi.E_RESOLVED) {
                         cancel();
                         return AuthenticationResult.failed(Outcome.CONTRACT_ERROR);
                     }
+                    // E_RESOLVED is not an ACK: keep polling for the terminal state.
                     sleep = POLL_MIN_NANOS;
                     continue;
                 }
@@ -177,7 +194,7 @@ final class Attempt implements AutoCloseable {
     }
 
     /** Validates a terminal snapshot and fails closed on anything unexpected. */
-    private AuthenticationResult terminal(int[] r) {
+    private AuthenticationResult terminal(int[] r, boolean acked) {
         int state = r[0];
         int keyIndex = r[1];
         int profileBit = r[2];
@@ -191,6 +208,10 @@ final class Attempt implements AutoCloseable {
                 return AuthenticationResult.failed(Outcome.CONTRACT_ERROR);
             }
             return AuthenticationResult.failed(outcome);
+        }
+        // Success needs a display ACK that this binding saw succeed, whatever the flags.
+        if (!acked) {
+            return AuthenticationResult.failed(Outcome.CONTRACT_ERROR);
         }
         if (keyIndex < 0 || keyIndex >= keys.size() || (flags & ~Abi.KNOWN_RESULT_FLAGS) != 0) {
             return AuthenticationResult.failed(Outcome.CONTRACT_ERROR);

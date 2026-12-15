@@ -7,6 +7,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -25,6 +26,8 @@ import java.util.Set;
 public final class NativeLibraries {
     private static Path loadedLibrary;
     private static Path loadedBridge;
+    private static byte[] loadedLibraryDigest;
+    private static byte[] loadedBridgeDigest;
 
     private NativeLibraries() {}
 
@@ -38,8 +41,13 @@ public final class NativeLibraries {
                                          String bridgeSha256) {
         Objects.requireNonNull(library, "library");
         Objects.requireNonNull(bridge, "bridge");
+        byte[] libDigest = parseDigest(librarySha256);
+        byte[] bridgeDigest = parseDigest(bridgeSha256);
         if (loadedLibrary != null) {
-            if (loadedLibrary.equals(library) && loadedBridge.equals(bridge)) {
+            // A repeated call must name the same files and the same verified digests.
+            if (loadedLibrary.equals(library) && loadedBridge.equals(bridge)
+                    && MessageDigest.isEqual(loadedLibraryDigest, libDigest)
+                    && MessageDigest.isEqual(loadedBridgeDigest, bridgeDigest)) {
                 return;
             }
             throw new IllegalStateException("a different Pyloros library is already loaded");
@@ -52,8 +60,8 @@ public final class NativeLibraries {
             throw new IllegalArgumentException("library and bridge must share one directory");
         }
         checkDirectory(library.getParent());
-        verify(library, librarySha256);
-        verify(bridge, bridgeSha256);
+        verify(library, libDigest);
+        verify(bridge, bridgeDigest);
         System.load(library.toString());
         System.load(bridge.toString());
         int v = NativeApi.abiVersion();
@@ -62,6 +70,8 @@ public final class NativeLibraries {
         }
         loadedLibrary = library;
         loadedBridge = bridge;
+        loadedLibraryDigest = libDigest;
+        loadedBridgeDigest = bridgeDigest;
     }
 
     static synchronized void requireLoaded() {
@@ -77,7 +87,10 @@ public final class NativeLibraries {
             if (!a.isDirectory()) {
                 throw new SecurityException("library directory is not a directory");
             }
-            checkNotWritableByOthers(dir);
+            // The directory and every parent must be safe from other users.
+            for (Path p = dir; p != null; p = p.getParent()) {
+                checkNotWritableByOthers(p);
+            }
         } catch (IOException e) {
             throw new SecurityException("library directory is not readable");
         }
@@ -89,14 +102,19 @@ public final class NativeLibraries {
         if (view == null) {
             return; // Windows: protect the directory with ACLs; the digest still applies
         }
-        Set<PosixFilePermission> perms = view.readAttributes().permissions();
+        PosixFileAttributes a = view.readAttributes();
+        String owner = a.owner().getName();
+        if (!owner.equals("root") && !owner.equals(System.getProperty("user.name"))) {
+            throw new SecurityException("library location has an untrusted owner");
+        }
+        Set<PosixFilePermission> perms = a.permissions();
         if (perms.contains(PosixFilePermission.GROUP_WRITE)
                 || perms.contains(PosixFilePermission.OTHERS_WRITE)) {
             throw new SecurityException("library location is writable by other users");
         }
     }
 
-    private static void verify(Path file, String expectedHex) {
+    private static byte[] parseDigest(String expectedHex) {
         Objects.requireNonNull(expectedHex, "expected SHA-256");
         byte[] expected;
         try {
@@ -107,6 +125,10 @@ public final class NativeLibraries {
         if (expected.length != 32) {
             throw new IllegalArgumentException("expected SHA-256 must be 32 bytes");
         }
+        return expected;
+    }
+
+    private static void verify(Path file, byte[] expected) {
         try {
             BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class,
                     LinkOption.NOFOLLOW_LINKS);

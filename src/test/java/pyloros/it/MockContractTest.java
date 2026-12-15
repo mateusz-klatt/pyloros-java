@@ -67,6 +67,14 @@ public final class MockContractTest {
         check("open before load fails", () -> expectThrows(IllegalStateException.class,
                 () -> RemoteClient.open(Path.of("/etc/pyloros/remote.conf"))));
         check("load with verified digests", () -> NativeLibraries.load(lib, sha256(lib), bridge, sha256(bridge)));
+        check("repeated load needs the same digests", () -> {
+            NativeLibraries.load(lib, sha256(lib), bridge, sha256(bridge));
+            NativeLibraries.load(lib, sha256(lib).toUpperCase(java.util.Locale.ROOT), bridge, sha256(bridge));
+            expectThrows(IllegalStateException.class,
+                    () -> NativeLibraries.load(lib, "11".repeat(32), bridge, sha256(bridge)));
+            expectThrows(IllegalStateException.class,
+                    () -> NativeLibraries.load(lib, sha256(lib), bridge, "22".repeat(32)));
+        });
         check("relative config path", () -> expectCode(ErrorCode.ARGUMENT,
                 () -> RemoteClient.open(Path.of("remote.conf"))));
         check("bad config", () -> expectCode(ErrorCode.CONFIG,
@@ -133,6 +141,35 @@ public final class MockContractTest {
             // Key 1 (CDA) is enrolled but only PIV is allowed; the mock reports it anyway.
             AuthenticationResult r = client.authenticate(req("mock:outside-mask", KEY0, EMV), p -> {});
             expect(r.outcome() == Outcome.CONTRACT_ERROR && !r.isVerified(), "got " + r);
+        });
+        check("VERIFIED without a successful ACK -> CONTRACT_ERROR", () -> {
+            AtomicInteger shown = new AtomicInteger();
+            AuthenticationResult r = client.authenticate(req("mock:unacked", KEY0), p -> shown.incrementAndGet());
+            expect(r.outcome() == Outcome.CONTRACT_ERROR && !r.isVerified(), "got " + r);
+            expect(shown.get() == 1, "shown once");
+        });
+        check("interrupted handler cancels without ACK and keeps the flag", () -> {
+            AtomicReference<AuthenticationResult> res = new AtomicReference<>();
+            AtomicReference<Boolean> flag = new AtomicReference<>();
+            Thread t = new Thread(() -> {
+                res.set(client.authenticate(req("mock:verify:0", KEY0), p -> {
+                    throw new InterruptedException("ui closed");
+                }));
+                flag.set(Thread.currentThread().isInterrupted());
+            });
+            t.start();
+            t.join(5000);
+            expect(res.get() != null && res.get().outcome() == Outcome.CANCELLED, "got " + res.get());
+            expect(Boolean.TRUE.equals(flag.get()), "interrupt status kept");
+        });
+        check("cancel during display wins over the ACK", () -> {
+            AtomicReference<AuthenticationResult> res = new AtomicReference<>();
+            // "instant" resolves VERIFIED at the ACK, so an ACK after the cancel would win.
+            Thread t = new Thread(() -> res.set(client.authenticate(req("mock:instant:0", KEY0),
+                    p -> Thread.currentThread().interrupt())));
+            t.start();
+            t.join(5000);
+            expect(res.get() != null && res.get().outcome() == Outcome.CANCELLED, "got " + res.get());
         });
         check("interrupt cancels a hanging attempt", () -> {
             AtomicReference<AuthenticationResult> res = new AtomicReference<>();

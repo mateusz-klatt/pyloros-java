@@ -34,7 +34,9 @@ enum scenario {
     SC_UNKNOWN_FLAG,  /* VERIFIED with an unknown result flag */
     SC_UNKNOWN_STATE, /* successful poll with a future state value */
     SC_BIG_HANDLE,    /* attempt token above INT64_MAX */
-    SC_OUTSIDE_MASK   /* VERIFIED with an enrolled key whose profile is not allowed */
+    SC_OUTSIDE_MASK,  /* VERIFIED with an enrolled key whose profile is not allowed */
+    SC_UNACKED,       /* contract breach: VERIFIED once the prompt is read, before any ACK */
+    SC_INSTANT        /* VERIFIED at the moment of a valid ACK */
 };
 
 struct slot {
@@ -134,7 +136,8 @@ static int parse_scenario(const uint8_t *a, uint32_t n, enum scenario *sc, uint3
         {"bad-code", SC_BAD_CODE}, {"bad-dns", SC_BAD_DNS}, {"bad-index", SC_BAD_INDEX},
         {"bad-profile", SC_BAD_PROFILE}, {"unknown-flag", SC_UNKNOWN_FLAG},
         {"unknown-state", SC_UNKNOWN_STATE}, {"big-handle", SC_BIG_HANDLE},
-        {"outside-mask", SC_OUTSIDE_MASK},
+        {"outside-mask", SC_OUTSIDE_MASK}, {"unacked", SC_UNACKED},
+        {"instant", SC_INSTANT},
     };
     char buf[64];
     if (n < 5 || n >= sizeof buf || memcmp(a, "mock:", 5) != 0)
@@ -413,6 +416,10 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(
         memcpy(out->comparison_code, code, 9);
         out->reserved = 0;
         a->prompt_read = 1;
+        if (a->sc == SC_UNACKED) {
+            uint32_t key = a->arg < a->key_count ? a->arg : 0;
+            set_terminal(a, PYLOROS_VERIFIED, key, a->key_profiles[key], 0);
+        }
     }
     pthread_mutex_unlock(&g_lock);
     return rc;
@@ -437,6 +444,10 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_ack_prompt(
         rc = PYLOROS_E_PROMPT_ID;
     else
         a->acked = 1;
+    if (rc == PYLOROS_OK && a->sc == SC_INSTANT) {
+        uint32_t key = a->arg < a->key_count ? a->arg : 0;
+        set_terminal(a, PYLOROS_VERIFIED, key, a->key_profiles[key], 0);
+    }
     pthread_mutex_unlock(&g_lock);
     return rc;
 }

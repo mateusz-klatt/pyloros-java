@@ -34,9 +34,9 @@ target_compile_options(pyloros_jni PRIVATE ${PYLOROS_WARNINGS})
 target_link_libraries(pyloros_jni PRIVATE pyloros)
 if(APPLE)
   set_target_properties(pyloros_jni PROPERTIES
-    BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+    BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
 elseif(UNIX)
   set_target_properties(pyloros_jni PROPERTIES
-    BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
   target_link_options(pyloros_jni PRIVATE "LINKER:--no-undefined")
 endif()
