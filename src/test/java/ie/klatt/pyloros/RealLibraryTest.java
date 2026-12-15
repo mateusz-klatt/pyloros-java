@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -13,6 +14,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -27,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -247,7 +250,7 @@ class RealLibraryTest {
                 if (!driver.isAlive() || System.nanoTime() > deadline) {
                     return false;
                 }
-                Thread.onSpinWait();
+                Thread.sleep(1);
             }
             return true;
         }
@@ -280,7 +283,7 @@ class RealLibraryTest {
 
         Stub(SSLContext ctx) throws IOException {
             server = (SSLServerSocket) ctx.getServerSocketFactory()
-                    .createServerSocket(0, 4, InetAddress.getLoopbackAddress());
+                    .createServerSocket(0, 4, InetAddress.getByAddress(new byte[] {127, 0, 0, 1}));
             server.setEnabledProtocols(new String[] {"TLSv1.3"});
             server.setNeedClientAuth(true);
             thread = new Thread(this::serve, "pyloros-stub");
@@ -450,10 +453,15 @@ class RealLibraryTest {
             }
             PrivateKey k = (PrivateKey) ks.getKey("client", STORE_PASSWORD.toCharArray());
             // PKCS#8 PEM of the throwaway client key, written only to the 0600 file.
-            Files.writeString(p.clientKey, "-----BEGIN " + PKCS8_LABEL + "-----\n"
+            byte[] pem = ("-----BEGIN " + PKCS8_LABEL + "-----\n"
                     + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(k.getEncoded())
-                    + "\n-----END " + PKCS8_LABEL + "-----\n");
-            Files.setPosixFilePermissions(p.clientKey, PosixFilePermissions.fromString("rw-------"));
+                    + "\n-----END " + PKCS8_LABEL + "-----\n").getBytes(StandardCharsets.US_ASCII);
+            // Created 0600, never readable by others even briefly.
+            try (var ch = Files.newByteChannel(p.clientKey,
+                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
+                ch.write(ByteBuffer.wrap(pem));
+            }
             return p;
         }
 
@@ -503,10 +511,20 @@ class RealLibraryTest {
             if (args[0].equals("-gencert")) {
                 cmd.addAll(List.of("-sigalg", "SHA256withECDSA", "-validity", "2"));
             }
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            if (p.waitFor() != 0) {
-                throw new IOException("keytool " + args[0] + " failed: " + out);
+            // Output goes to a file, so a hung keytool cannot block a pipe read past the timeout.
+            Path log = Files.createTempFile(work, "keytool-", ".log");
+            try {
+                Process p = new ProcessBuilder(cmd).redirectErrorStream(true)
+                        .redirectOutput(log.toFile()).start();
+                if (!p.waitFor(60, TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                    throw new IOException("keytool " + args[0] + " timed out");
+                }
+                if (p.exitValue() != 0) {
+                    throw new IOException("keytool " + args[0] + " failed: " + Files.readString(log));
+                }
+            } finally {
+                Files.deleteIfExists(log);
             }
         }
     }
