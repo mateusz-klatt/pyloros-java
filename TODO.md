@@ -25,20 +25,26 @@ replaces or plants a DLL between the check and `System.load`, or next to our DLL
      foreign SIDs (seen on a fleet host). If extraction is ever added, create the
      directory with a protected DACL (TokenUser, SYSTEM, Administrators; OI+CI), not
      inherited from its parent, and check it with the rules below.
-2. One handle per file, held across the load.
-   - Open each DLL with `FileChannel.open(path, READ, ExtendedOpenOption.NOSHARE_WRITE,
-     ExtendedOpenOption.NOSHARE_DELETE)`. While it is open, nobody can write, rename or
-     delete the file. NTFS also refuses to rename a directory above an open file. The
-     image loader opens with share READ|DELETE, so it coexists with this handle.
-   - Compute the SHA-256 from this channel.
-   - Close the handles only after `verifyModules` in step 6.
+2. Design: the bridge does not import `pyloros.dll`.
+   - On Windows, `pyloros_jni.dll` imports only system DLLs. Java checks and loads only
+     the bridge.
+   - The bridge then checks and loads `pyloros.dll` itself, natively and before it is
+     loaded. It takes every pyloros function with `GetProcAddress` from the HMODULE
+     its own `LoadLibraryExW` returned, into a function table.
+   - Linux and macOS keep the direct import.
+   - Benefits:
+     - the full check of `pyloros.dll` is prevention, not detection after the fact;
+     - a lookalike `pyloros.dll` already in the process does not matter, because a
+       full-path load gives a separate module;
+     - Java's ACL gaps (step 6) affect only the bridge.
 3. Trusted accounts, by SID only, never by name (names depend on the system language):
    the current user, SYSTEM (S-1-5-18), Administrators (S-1-5-32-544) and TrustedInstaller
    (S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464). TrustedInstaller owns
-   `C:\` and `C:\Program Files`. `UserPrincipal.equals` compares SIDs. Getting the
-   principals for these SIDs from Java still has to be shown on Windows (lookup by SID
-   string). If that lookup does not work, the bridge's check in step 6 decides alone,
-   and the Java check must not compare names.
+   `C:\` and `C:\Program Files`. `UserPrincipal.equals` compares SIDs.
+   **To check on Windows:** getting the principals for these SIDs from Java by SID
+   string, and that an install under `Program Files` passes. If the SID lookup does not
+   work, the bridge's own check (step 7) decides alone, and the Java check must not
+   compare names.
 4. File ACL. The owner must be a trusted account. No other SID may hold WRITE_DATA,
    APPEND_DATA, DELETE, WRITE_DAC or WRITE_OWNER: core #120 `forbidden_other_public_mask`.
    GENERIC_* rights are mapped to file rights first, and INHERIT_ONLY entries do not
@@ -48,39 +54,47 @@ replaces or plants a DLL between the check and `System.load`, or next to our DLL
    must not hold ADD_FILE or DELETE_CHILD on the library directory: either would let
    them plant a dependency next to our DLL. On every directory in the chain they must
    not hold DELETE, DELETE_CHILD, WRITE_DAC or WRITE_OWNER.
-6. Two checks, both fail-closed.
-   - Before the load, Java reads the ACL with `AclFileAttributeView` while the handles
-     are open. In JDK 21, `sun.nio.fs.WindowsSecurityDescriptor` has three gaps:
+6. The bridge, checked from Java before `System.load`.
+   - Open it with `FileChannel.open(path, READ, ExtendedOpenOption.NOSHARE_WRITE,
+     ExtendedOpenOption.NOSHARE_DELETE)` and compute its SHA-256 from that channel.
+     While the channel is open, nobody can write, rename or delete the file. NTFS also
+     refuses to rename a directory above an open file. The image loader opens with
+     share READ|DELETE, so it coexists with this handle.
+   - Keep the handle open for the life of the module. Once it is closed, the mapped DLL
+     can be renamed, which unbinds the path from the checked file.
+   - Read the ACL with `AclFileAttributeView` while the handle is open. In JDK 21,
+     `sun.nio.fs.WindowsSecurityDescriptor` has three gaps:
      - it skips ACE types other than plain allow and deny;
      - it shows a NULL DACL, which grants everyone everything, as an empty list;
      - it does not map GENERIC_*, so an entry with only GENERIC_ALL shows no rights.
      Java therefore refuses an empty list and an allow entry with no rights. Any read
      error or a missing view also means refusal.
-   - After the load, `verifyModules(String libPath, String bridgePath)` in the bridge
-     repeats steps 3 to 5 on the raw security descriptors (`GetSecurityInfo`) of both
-     files and the directory chain. It refuses a NULL DACL and any unknown ACE type.
-     This is detection after the fact, not prevention.
-   - Residual risk: an unusual ACL set by the owner or an administrator. A foreign
+   - `JNI_OnLoad` and `DllMain` of the bridge do no pyloros work. The first native call
+     re-checks the bridge's own file and directory chain on the raw descriptor
+     (`GetSecurityInfo`: NULL DACL and unknown ACE types are refused).
+   - That re-check is detection after the fact, since the bridge is already loaded.
+     Residual risk: an unusual ACL set by the owner or an administrator; a foreign
      account without WRITE_DAC cannot add one.
-7. Load order and identity, in this order:
-   1. Open the handles, compute the digests and run the Java check.
-   2. Load `pyloros.dll`, then `pyloros_jni.dll`, each with `System.load(real path)`.
-      `JNI_OnLoad` and `DllMain` of the bridge call no pyloros function.
-   3. Call `verifyModules` first. Every other native entry point refuses until it
-      succeeds.
-      - It finds the `pyloros.dll` the bridge actually uses from the address of a
-        `__declspec(dllimport)` function, with `GetModuleHandleExW(FROM_ADDRESS |
-        UNCHANGED_REFCOUNT)`, not by name. Without `dllimport` the address can be a
-        jump stub inside the bridge.
-      - It compares volume serial + FileId (`GetFileInformationByHandleEx(FileIdInfo)`)
-        of each module's file with the path Java checked.
-      - The open handles keep those paths bound to the checked files.
-   4. A mismatch, or any Win32 error, means refusal. The binding then refuses
-      permanently in that JVM, as with a wrong digest.
-8. Dependencies. `pyloros.dll` and the bridge import only system DLLs: link OpenSSL
-   and the CRT statically, as pylorosctl does. The packaging check verifies the import
-   tables. `System.load` cannot pass `LOAD_LIBRARY_SEARCH_*` flags, so this rule is
-   what keeps dependency search away from the library directory.
+7. `pyloros.dll`, checked and loaded by the bridge in a native `loadCore(String path,
+   byte[] sha256)`. Every other native entry point refuses until it succeeds.
+   1. Open the file with `CreateFileW` with share READ only. Keep the handle for the
+      life of the module (step 6).
+   2. Check the file and the directory chain on the raw descriptor from that handle
+      (steps 3 to 5; a NULL DACL or an unknown ACE type means refusal).
+   3. Compute the SHA-256 from the same handle and compare it with the expected digest.
+   4. `LoadLibraryExW(real path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)`.
+   5. Compare volume serial + FileId (`GetFileInformationByHandleEx(FileIdInfo)`) of the
+      handle with the file of the returned module (`GetModuleFileNameW`).
+   6. Bind the function table from that HMODULE only, and check the ABI.
+   A mismatch, or any Win32 error, means refusal. The binding then refuses permanently
+   in that JVM, as with a wrong digest.
+8. Dependencies.
+   - `pyloros.dll` and the bridge import only system DLLs: link OpenSSL and the CRT
+     statically, as pylorosctl does.
+   - Link both with `/DEPENDENTLOADFLAG:0x800` (LOAD_LIBRARY_SEARCH_SYSTEM32), so their
+     imports never search the library directory. This works for the bridge only
+     because it no longer imports `pyloros.dll`.
+   - The packaging check verifies the import tables and that load-config field.
 9. Tests on a Windows runner, not on assumptions:
    - a foreign-SID ACE with each forbidden right, on the file, the directory and a
      parent;
@@ -89,7 +103,7 @@ replaces or plants a DLL between the check and `System.load`, or next to our DLL
    - a junction in the path, and UNC and `\\?\` paths, which must be refused;
    - a write and a rename attempted while the handle is open, both of which must fail;
    - an unreadable ACL;
-   - a lookalike `pyloros.dll` loaded before ours, which `verifyModules` must catch.
+   - a lookalike `pyloros.dll` loaded first: every call must still land in ours.
 
 # CI
 
