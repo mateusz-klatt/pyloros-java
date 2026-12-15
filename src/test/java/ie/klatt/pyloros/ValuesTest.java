@@ -33,7 +33,7 @@ class ValuesTest {
         assertEquals(new AccountKey(Profile.PIV_P256, PEM).hashCode(), k.hashCode());
         assertNotEquals(new AccountKey(Profile.VISA_FDDA, PEM), k);
         assertNotEquals(new AccountKey(Profile.PIV_P256, "other".getBytes(StandardCharsets.US_ASCII)), k);
-        assertNotEquals("not a key", k);
+        assertNotEquals(k, new Object(), "a key must reject unrelated objects");
         assertEquals("AccountKey[PIV_P256]", k.toString());
         assertEquals(Profile.PIV_P256, k.profile());
     }
