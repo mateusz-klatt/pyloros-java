@@ -40,9 +40,24 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Install gcovr for JNI coverage
+      - name: Check out the tested C ABI implementation
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q gcovr
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mateusz-klatt/pyloros
+          ref: 9355f07d20cd98098ced3040cfb7dd603a72fb37935d95c5e9adc1b799e55d4e # 1.1.0 integration
+          path: build/core-source
+          persist-credentials: false
+
+      - name: Install test dependencies and build the pinned libpyloros
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmp native/include/pyloros/pyloros.h build/core-source/include/pyloros/pyloros.h
+          bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh gcovr libpcsclite-dev libssl-dev
+          umask 077
+          cmake -S build/core-source -B build/core -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DPYLOROS_BUILD_PAM=OFF
+          cmake --build build/core --target pyloros --parallel 2
 
       - name: Contract tests, JaCoCo and the jar licence check
         env:
@@ -73,6 +88,10 @@ jobs:
             build/native-coverage.xml
           if-no-files-found: error
           retention-days: 3
+
+      - name: Run real-library tests and the standalone demo
+        if: runner.os == 'Linux'
+        run: bash scripts/test_demo.sh
 
   sonar:
     name: sonar
