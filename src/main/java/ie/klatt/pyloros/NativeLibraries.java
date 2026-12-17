@@ -39,6 +39,7 @@ import java.util.Set;
  */
 public final class NativeLibraries {
     static final int WIN_OK = 0;
+    static final int WIN_ERR_ACL = -6;
     static final int WIN_ERR_LOAD = -8;
     static final int WIN_ERR_SYMBOL = -10;
     static final int WIN_ERR_ABI = -11;
@@ -48,7 +49,7 @@ public final class NativeLibraries {
     static final Ops DEFAULT_OPS = new Ops() {
         @Override
         public boolean isWindows() {
-            return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+            return isWindowsOsName(System.getProperty("os.name", ""));
         }
 
         @Override
@@ -218,40 +219,59 @@ public final class NativeLibraries {
 
         private void loadWindowsResolved(Path realLib, byte[] libDigest, Path realBridge,
                                          byte[] bridgeDigest) {
-            // Keep bridgeChannel open for the lifetime of the JVM once load succeeds;
-            // keep coreChannel open across System.load(bridge) and loadCore so neither
-            // file can be swapped between the Java pre-check and native verification.
+            // Keep bridgeChannel open for the lifetime of the JVM once System.load(bridge)
+            // succeeds (even if loadCore subsequently refuses); keep coreChannel open across
+            // System.load(bridge) and loadCore so neither file can be swapped between the
+            // Java pre-check and native verification.
             FileChannel bridgeChannel = openRegularNoShare(realBridge);
-            boolean keepBridge = false;
+            FileChannel coreChannel = null;
             try {
                 verifyChannelDigest(bridgeChannel, bridgeDigest);
-                try (FileChannel coreChannel = openRegularNoShare(realLib)) {
-                    verifyChannelDigest(coreChannel, libDigest);
-                    loadBridgeAndCore(realBridge, realLib, libDigest);
-                    heldBridgeChannel = bridgeChannel;
-                    keepBridge = true;
-                }
+                coreChannel = openRegularNoShare(realLib);
+                verifyChannelDigest(coreChannel, libDigest);
             } catch (IOException e) {
+                closeQuietly(coreChannel);
+                closeQuietly(bridgeChannel);
                 throw new SecurityException("library is not readable", e);
+            } catch (RuntimeException | Error t) {
+                closeQuietly(coreChannel);
+                closeQuietly(bridgeChannel);
+                throw t;
+            }
+            try {
+                loadBridgeAndCore(realBridge, bridgeChannel, realLib, libDigest);
             } finally {
-                if (!keepBridge) {
+                // coreChannel was opened read-only for the pre-load window; once loadCore
+                // returns (holding its own permanent native handle on success or poisoning
+                // on failure), closing Java's pre-check handle must never diverge Java/JNI.
+                closeQuietly(coreChannel);
+                if (heldBridgeChannel != bridgeChannel) {
                     closeQuietly(bridgeChannel);
                 }
             }
         }
 
-        private void loadBridgeAndCore(Path realBridge, Path realLib, byte[] libDigest) {
+        private void loadBridgeAndCore(Path realBridge, FileChannel bridgeChannel,
+                                       Path realLib, byte[] libDigest) {
             boolean bridgeLoaded = false;
             boolean succeeded = false;
             try {
                 ops.loadLibrary(realBridge.toString());
                 bridgeLoaded = true;
+                heldBridgeChannel = bridgeChannel;
                 int rc = ops.loadCore(realBridge.toString(), realLib.toString(), libDigest);
                 if (rc == WIN_ERR_ABI) {
                     throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
                 }
                 if (rc == WIN_ERR_LOAD || rc == WIN_ERR_SYMBOL) {
                     throw new UnsatisfiedLinkError("failed to load or bind pyloros.dll (rc=" + rc + ")");
+                }
+                if (rc == WIN_ERR_ACL) {
+                    throw new SecurityException(
+                            "Windows library or ancestor directory ACL/owner is untrusted (rc=-6); "
+                            + "install both DLLs in a directory whose entire parent chain to the drive root "
+                            + "grants write/modify/delete/DAC rights only to the current user, SYSTEM, "
+                            + "Administrators, or TrustedInstaller");
                 }
                 if (rc != WIN_OK) {
                     throw new SecurityException("Windows native library verification failed (rc=" + rc + ")");
@@ -274,6 +294,10 @@ public final class NativeLibraries {
                 throw new SecurityException("library cannot be opened without write/delete sharing", e);
             }
         }
+    }
+
+    static boolean isWindowsOsName(String osName) {
+        return osName != null && osName.toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
     static boolean isWindowsUncOrDevicePath(String raw) {

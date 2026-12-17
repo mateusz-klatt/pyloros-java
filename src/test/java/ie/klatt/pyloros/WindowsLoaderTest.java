@@ -8,9 +8,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.ReadableByteChannel;
+import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
@@ -32,6 +39,38 @@ import org.junit.jupiter.api.io.TempDir;
 class WindowsLoaderTest {
     private static String sha256(byte[] data) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    /**
+     * Stubs {@link Path} with an exact raw {@link Path#toString()} so prefix and
+     * non-drive checks inside {@code load(Path, ...)} execute identically on Windows
+     * (where {@code WindowsPathParser} strips {@code \\?\} or rejects {@code ?}).
+     */
+    private static Path rawPath(String raw, boolean normalized) {
+        return (Path) Proxy.newProxyInstance(
+                Path.class.getClassLoader(),
+                new Class<?>[] { Path.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "toString" -> raw;
+                    case "normalize" -> normalized ? proxy : rawPath("C:\\Normalized\\pyloros.dll", true);
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    @Test
+    void osNameDetectionRejectsDarwinAndMatchesWindowsOnly() {
+        assertFalse(NativeLibraries.isWindowsOsName(null));
+        assertFalse(NativeLibraries.isWindowsOsName(""));
+        assertFalse(NativeLibraries.isWindowsOsName("Darwin"));
+        assertFalse(NativeLibraries.isWindowsOsName("darwin"));
+        assertFalse(NativeLibraries.isWindowsOsName("Mac OS X"));
+        assertFalse(NativeLibraries.isWindowsOsName("Linux"));
+        assertFalse(NativeLibraries.isWindowsOsName("FreeBSD"));
+        assertTrue(NativeLibraries.isWindowsOsName("Windows 11"));
+        assertTrue(NativeLibraries.isWindowsOsName("Windows Server 2022"));
+        assertTrue(NativeLibraries.isWindowsOsName("windows 10"));
     }
 
     @Test
@@ -152,16 +191,46 @@ class WindowsLoaderTest {
 
         NativeLibraries.Loader loader = new NativeLibraries.Loader(ops);
 
-        // Input validation: UNC, prefixes, relative, dot segments, mismatched parent.
+        // Input validation: UNC, \\?\UNC\ (JDK 17 InvalidPathException or JDK 21 UNC SecurityException),
+        // \\?\ drive path (JDK 17 InvalidPathException or JDK 21 stripped drive path), raw prefix stubs,
+        // relative, dot segments, mismatched parent.
         assertThrows(SecurityException.class, () -> loader.load(
                 Path.of("\\\\server\\share\\pyloros.dll"), coreSha,
                 Path.of("\\\\server\\share\\pyloros_jni.dll"), bridgeSha));
+        try {
+            Path uncExtLib = Path.of("\\\\?\\UNC\\server\\share\\pyloros.dll");
+            Path uncExtBridge = Path.of("\\\\?\\UNC\\server\\share\\pyloros_jni.dll");
+            assertThrows(SecurityException.class,
+                    () -> loader.load(uncExtLib, coreSha, uncExtBridge, bridgeSha));
+        } catch (InvalidPathException expectedOnJdk17) {
+            // JDK 17 WindowsPathParser rejects '?' before NativeLibraries.load.
+        }
+        try {
+            Path extDriveLib = Path.of("\\\\?\\C:\\Trusted\\..\\Trusted\\pyloros.dll");
+            Path extDriveBridge = Path.of("\\\\?\\C:\\Trusted\\pyloros_jni.dll");
+            if (extDriveLib.toString().startsWith("\\\\?\\")) {
+                assertThrows(SecurityException.class,
+                        () -> loader.load(extDriveLib, coreSha, extDriveBridge, bridgeSha));
+            } else {
+                // JDK 21 stripped \\?\ to C:\Trusted\..\Trusted\pyloros.dll -> checked as regular path.
+                assertThrows(IllegalArgumentException.class,
+                        () -> loader.load(extDriveLib, coreSha, extDriveBridge, bridgeSha));
+            }
+        } catch (InvalidPathException expectedOnJdk17) {
+            // JDK 17 WindowsPathParser rejects '?' before NativeLibraries.load.
+        }
         assertThrows(SecurityException.class, () -> loader.load(
-                Path.of("\\\\?\\C:\\Trusted\\pyloros.dll"), coreSha,
-                Path.of("\\\\?\\C:\\Trusted\\pyloros_jni.dll"), bridgeSha));
+                rawPath("\\\\?\\C:\\Trusted\\pyloros.dll", true), coreSha,
+                rawPath("\\\\?\\C:\\Trusted\\pyloros_jni.dll", true), bridgeSha));
         assertThrows(SecurityException.class, () -> loader.load(
-                Path.of("\\??\\C:\\Trusted\\pyloros.dll"), coreSha,
-                Path.of("\\??\\C:\\Trusted\\pyloros_jni.dll"), bridgeSha));
+                rawPath("\\\\.\\C:\\Trusted\\pyloros.dll", true), coreSha,
+                rawPath("\\\\.\\C:\\Trusted\\pyloros_jni.dll", true), bridgeSha));
+        assertThrows(SecurityException.class, () -> loader.load(
+                rawPath("\\??\\C:\\Trusted\\pyloros.dll", true), coreSha,
+                rawPath("\\??\\C:\\Trusted\\pyloros_jni.dll", true), bridgeSha));
+        assertThrows(IllegalArgumentException.class, () -> loader.load(
+                rawPath("C:\\Trusted\\pyloros.dll", false), coreSha,
+                rawPath("C:\\Trusted\\pyloros_jni.dll", true), bridgeSha));
         assertThrows(IllegalArgumentException.class, () -> loader.load(
                 Path.of("C:pyloros.dll"), coreSha,
                 Path.of("C:\\Trusted\\pyloros_jni.dll"), bridgeSha));
@@ -201,7 +270,7 @@ class WindowsLoaderTest {
                 Path.of("C:\\Junction\\pyloros_jni.dll"), bridgeSha));
 
         // Post-resolution non-drive path must be refused.
-        resolvedCore.set(Path.of("/unix/pyloros.dll"));
+        resolvedCore.set(rawPath("/unix/pyloros.dll", true));
         assertThrows(SecurityException.class, () -> loader.load(
                 Path.of("C:\\Junction\\pyloros.dll"), coreSha,
                 Path.of("C:\\Junction\\pyloros_jni.dll"), bridgeSha));
@@ -366,7 +435,7 @@ class WindowsLoaderTest {
             failSystemLoad.set(false);
             events.clear();
 
-            // 5. Retry with valid digests succeeds; bridge stays open, core channel closed after loadCore.
+            // 5. Retry with valid digests succeeds; bridge stays open, core channel closes after loadCore.
             loader.load(libPath, coreSha, bridgePath, bridgeSha);
             loader.requireLoaded();
             assertEquals(List.of(
@@ -403,7 +472,7 @@ class WindowsLoaderTest {
         String coreSha = sha256(coreBytes);
         String bridgeSha = sha256(bridgeBytes);
 
-        for (int failCode : new int[] { -6, NativeLibraries.WIN_ERR_LOAD,
+        for (int failCode : new int[] { NativeLibraries.WIN_ERR_ACL, -9, NativeLibraries.WIN_ERR_LOAD,
                 NativeLibraries.WIN_ERR_SYMBOL, NativeLibraries.WIN_ERR_ABI }) {
             AtomicInteger loadCoreCalls = new AtomicInteger();
             NativeLibraries.Ops ops = new NativeLibraries.Ops() {
@@ -447,14 +516,174 @@ class WindowsLoaderTest {
                             || failCode == NativeLibraries.WIN_ERR_SYMBOL)
                             ? UnsatisfiedLinkError.class
                             : SecurityException.class;
-            assertThrows(expectedType, () -> loader.load(libPath, coreSha, bridgePath, bridgeSha));
-            assertEquals(1, loadCoreCalls.get());
-            assertFalse(loader.isBridgeChannelOpen());
-            assertThrows(IllegalStateException.class, loader::requireLoaded);
-            // Any subsequent attempt is refused permanently without touching native code again.
-            assertThrows(SecurityException.class,
-                    () -> loader.load(libPath, coreSha, bridgePath, bridgeSha));
-            assertEquals(1, loadCoreCalls.get());
+            try {
+                Throwable thrown = assertThrows(expectedType,
+                        () -> loader.load(libPath, coreSha, bridgePath, bridgeSha));
+                if (failCode == NativeLibraries.WIN_ERR_ACL) {
+                    assertTrue(thrown.getMessage().contains("parent chain"), thrown.getMessage());
+                }
+                assertEquals(1, loadCoreCalls.get());
+                assertTrue(loader.isBridgeChannelOpen(),
+                        "bridge channel must stay open once System.load succeeds, even on loadCore refusal");
+                assertThrows(IllegalStateException.class, loader::requireLoaded);
+                // Any subsequent attempt is refused permanently without touching native code again.
+                assertThrows(SecurityException.class,
+                        () -> loader.load(libPath, coreSha, bridgePath, bridgeSha));
+                assertEquals(1, loadCoreCalls.get());
+            } finally {
+                loader.closeHeldChannelForTests();
+            }
+        }
+    }
+
+    @Test
+    void coreChannelCloseErrorAfterReadyDoesNotDivergeJavaFromJni(@TempDir Path dir) throws Exception {
+        Path realCore = dir.resolve("pyloros.dll");
+        Path realBridge = dir.resolve("pyloros_jni.dll");
+        byte[] coreBytes = "core-close-test".getBytes(StandardCharsets.UTF_8);
+        byte[] bridgeBytes = "bridge-close-test".getBytes(StandardCharsets.UTF_8);
+        Files.write(realCore, coreBytes);
+        Files.write(realBridge, bridgeBytes);
+        String coreSha = sha256(coreBytes);
+        String bridgeSha = sha256(bridgeBytes);
+
+        NativeLibraries.Loader loader = new NativeLibraries.Loader(new NativeLibraries.Ops() {
+            @Override
+            public boolean isWindows() {
+                return true;
+            }
+
+            @Override
+            public Path toRealPath(Path path) {
+                return path;
+            }
+
+            @Override
+            public boolean isRegularFile(Path path) {
+                return true;
+            }
+
+            @Override
+            public FileChannel openNoShare(Path path) throws IOException {
+                if (path.toString().endsWith("pyloros_jni.dll")) {
+                    return FileChannel.open(realBridge, StandardOpenOption.READ);
+                }
+                return new FailingCloseFileChannel(FileChannel.open(realCore, StandardOpenOption.READ));
+            }
+
+            @Override
+            public void loadLibrary(String path) {
+                // Bridge loaded.
+            }
+
+            @Override
+            public int loadCore(String bridgePath, String corePath, byte[] coreSha256) {
+                return NativeLibraries.WIN_OK;
+            }
+        });
+        try {
+            loader.load(Path.of("C:\\Trusted\\pyloros.dll"), coreSha,
+                    Path.of("C:\\Trusted\\pyloros_jni.dll"), bridgeSha);
+            loader.requireLoaded();
+            assertTrue(loader.isBridgeChannelOpen());
+        } finally {
+            loader.closeHeldChannelForTests();
+        }
+    }
+
+    private static final class FailingCloseFileChannel extends FileChannel {
+        private final FileChannel delegate;
+
+        FailingCloseFileChannel(FileChannel delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public int read(ByteBuffer dst) throws IOException {
+            return delegate.read(dst);
+        }
+
+        @Override
+        public long read(ByteBuffer[] dsts, int offset, int length) throws IOException {
+            return delegate.read(dsts, offset, length);
+        }
+
+        @Override
+        public int write(ByteBuffer src) throws IOException {
+            return delegate.write(src);
+        }
+
+        @Override
+        public long write(ByteBuffer[] srcs, int offset, int length) throws IOException {
+            return delegate.write(srcs, offset, length);
+        }
+
+        @Override
+        public long position() throws IOException {
+            return delegate.position();
+        }
+
+        @Override
+        public FileChannel position(long newPosition) throws IOException {
+            delegate.position(newPosition);
+            return this;
+        }
+
+        @Override
+        public long size() throws IOException {
+            return delegate.size();
+        }
+
+        @Override
+        public FileChannel truncate(long size) throws IOException {
+            delegate.truncate(size);
+            return this;
+        }
+
+        @Override
+        public void force(boolean metaData) throws IOException {
+            delegate.force(metaData);
+        }
+
+        @Override
+        public long transferTo(long position, long count, WritableByteChannel target) throws IOException {
+            return delegate.transferTo(position, count, target);
+        }
+
+        @Override
+        public long transferFrom(ReadableByteChannel src, long position, long count) throws IOException {
+            return delegate.transferFrom(src, position, count);
+        }
+
+        @Override
+        public int read(ByteBuffer dst, long position) throws IOException {
+            return delegate.read(dst, position);
+        }
+
+        @Override
+        public int write(ByteBuffer src, long position) throws IOException {
+            return delegate.write(src, position);
+        }
+
+        @Override
+        public MappedByteBuffer map(MapMode mode, long position, long size) throws IOException {
+            return delegate.map(mode, position, size);
+        }
+
+        @Override
+        public FileLock lock(long position, long size, boolean shared) throws IOException {
+            return delegate.lock(position, size, shared);
+        }
+
+        @Override
+        public FileLock tryLock(long position, long size, boolean shared) throws IOException {
+            return delegate.tryLock(position, size, shared);
+        }
+
+        @Override
+        protected void implCloseChannel() throws IOException {
+            delegate.close();
+            throw new IOException("simulated close failure");
         }
     }
 }

@@ -75,9 +75,14 @@ class RealLibraryTest {
     @BeforeAll
     static void setUp() throws Exception {
         Path target = Files.createDirectories(Path.of("target").toAbsolutePath());
-        // A fresh 0700 directory per run, created atomically with its permissions.
-        work = Files.createTempDirectory(target, "real-lib-it-",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        // A fresh private directory per run (0700 on POSIX, protected DACL on Windows).
+        if (TestNatives.windows()) {
+            work = Files.createTempDirectory(target, "real-lib-it-");
+            TestNatives.restrictWindowsDirectory(work);
+        } else {
+            work = Files.createTempDirectory(target, "real-lib-it-",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        }
         Pki pki = Pki.create(work);
         key0 = p256();
         key1 = p256();
@@ -93,7 +98,9 @@ class RealLibraryTest {
                 "client_key = " + pki.clientKey,
                 "timeout_ms = 5000",
                 ""));
-        Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rw-------"));
+        if (!TestNatives.windows()) {
+            Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rw-------"));
+        }
         TestNatives.load();
         client = RemoteClient.open(config);
     }
@@ -459,13 +466,18 @@ class RealLibraryTest {
             byte[] pem = ("-----BEGIN " + PKCS8_LABEL + "-----\n"
                     + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(k.getEncoded())
                     + "\n-----END " + PKCS8_LABEL + "-----\n").getBytes(StandardCharsets.US_ASCII);
-            // Created 0600, never readable by others even briefly.
-            try (var ch = Files.newByteChannel(p.clientKey,
-                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
-                ByteBuffer buf = ByteBuffer.wrap(pem);
-                while (buf.hasRemaining()) {
-                    ch.write(buf);
+            // Private key restricted to owner only (0600 on POSIX; protected user+SYSTEM DACL on Windows).
+            if (TestNatives.windows()) {
+                Files.write(p.clientKey, pem, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                TestNatives.restrictWindowsKeyFile(p.clientKey);
+            } else {
+                try (var ch = Files.newByteChannel(p.clientKey,
+                        Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
+                    ByteBuffer buf = ByteBuffer.wrap(pem);
+                    while (buf.hasRemaining()) {
+                        ch.write(buf);
+                    }
                 }
             }
             return p;
@@ -507,7 +519,8 @@ class RealLibraryTest {
 
         private static void keytool(String... args) throws Exception {
             List<String> cmd = new ArrayList<>(List.of(
-                    Path.of(System.getProperty("java.home"), "bin", "keytool").toString()));
+                    Path.of(System.getProperty("java.home"), "bin",
+                            TestNatives.windows() ? "keytool.exe" : "keytool").toString()));
             cmd.addAll(List.of(args));
             cmd.addAll(List.of("-storetype", "PKCS12", "-storepass", STORE_PASSWORD));
             if (args[0].equals("-genkeypair")) {

@@ -1,6 +1,7 @@
 package ie.klatt.pyloros;
 
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
@@ -100,9 +101,7 @@ public final class FreshJvmProbe {
             expect(SecurityException.class, "UNC library path",
                     () -> NativeLibraries.load(Path.of("\\\\server\\share\\pyloros.dll"), libSha,
                             Path.of("\\\\server\\share\\pyloros_jni.dll"), bridgeSha));
-            expect(SecurityException.class, "extended prefix path",
-                    () -> NativeLibraries.load(Path.of("\\\\?\\C:\\pyloros\\pyloros.dll"), libSha,
-                            Path.of("\\\\?\\C:\\pyloros\\pyloros_jni.dll"), bridgeSha));
+            checkWindowsExtendedPaths(dir, name, bridgeName, libSha, bridgeSha);
             expect(SecurityException.class, "missing directory",
                     () -> NativeLibraries.load(dir.resolve("missing").resolve(name), libSha,
                             dir.resolve("missing").resolve(bridgeName), bridgeSha));
@@ -151,6 +150,39 @@ public final class FreshJvmProbe {
             try (var walk = Files.walk(work)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
+        }
+    }
+
+    /**
+     * JDK 17 rejects {@code \\?\} in {@link Path#of} with {@link InvalidPathException};
+     * JDK 21 parses {@code \\?\UNC\server\share\...} into UNC {@code \\server\share\...}
+     * (which {@link NativeLibraries#load} refuses with {@link SecurityException}) and
+     * strips {@code \\?\} from {@code \\?\C:\...} to a normal drive path without prefix.
+     */
+    private static void checkWindowsExtendedPaths(Path dir, String name, String bridgeName,
+                                                  String libSha, String bridgeSha) {
+        try {
+            Path uncLib = Path.of("\\\\?\\UNC\\server\\share\\pyloros.dll");
+            Path uncBridge = Path.of("\\\\?\\UNC\\server\\share\\pyloros_jni.dll");
+            expect(SecurityException.class, "\\\\?\\UNC library path",
+                    () -> NativeLibraries.load(uncLib, libSha, uncBridge, bridgeSha));
+        } catch (InvalidPathException expectedOnJdk17) {
+            // JDK 17 rejects '?' before NativeLibraries.load is entered.
+        }
+        Path missingDir = dir.resolve("missing-ext");
+        try {
+            Path extLib = Path.of("\\\\?\\" + missingDir.resolve(name));
+            Path extBridge = Path.of("\\\\?\\" + missingDir.resolve(bridgeName));
+            if (extLib.toString().startsWith("\\\\?\\")) {
+                expect(SecurityException.class, "unstripped \\\\?\\ prefix",
+                        () -> NativeLibraries.load(extLib, libSha, extBridge, bridgeSha));
+            } else {
+                // JDK 21 stripped \\?\ to a regular drive path, checked as a normal path.
+                expect(SecurityException.class, "stripped \\\\?\\ missing directory",
+                        () -> NativeLibraries.load(extLib, libSha, extBridge, bridgeSha));
+            }
+        } catch (InvalidPathException expectedOnJdk17) {
+            // JDK 17 rejects '?' before NativeLibraries.load is entered.
         }
     }
 

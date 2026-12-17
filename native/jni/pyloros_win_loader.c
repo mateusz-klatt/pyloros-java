@@ -17,7 +17,8 @@
  *  - Ancestor directory mask (up to volume root):
  *      DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER
  *  - pyloros.dll is opened with FILE_SHARE_READ only, verified (ACL + directory chain
- *    + SHA-256 via Windows CNG BCrypt) from that handle before LoadLibraryExW with
+ *    + SHA-256 via Windows CNG BCrypt) from that handle, confirmed not already loaded at
+ *    that path via GetModuleHandleW before LoadLibraryExW with
  *    LOAD_LIBRARY_SEARCH_SYSTEM32, checked by FileIdInfo, bound via GetProcAddress from
  *    that exact HMODULE, ABI-checked, and its file handle is kept open for module life.
  *  - Any failure after the bridge is loaded permanently poisons this bridge instance.
@@ -280,6 +281,20 @@ static int same_file_id(const FILE_ID_INFO *a, const FILE_ID_INFO *b)
            memcmp(&a->FileId, &b->FileId, sizeof a->FileId) == 0;
 }
 
+static wchar_t *dup_backslash_path(const wchar_t *file_path)
+{
+    size_t len = wcslen(file_path);
+    if (len == 0u || len >= PYLOROS_MAX_WIN_PATH_CHARS)
+        return NULL;
+    wchar_t *buf = (wchar_t *)malloc((len + 1u) * sizeof(wchar_t));
+    if (buf == NULL)
+        return NULL;
+    for (size_t i = 0; i < len; ++i)
+        buf[i] = (file_path[i] == L'/') ? L'\\' : file_path[i];
+    buf[len] = L'\0';
+    return buf;
+}
+
 static wchar_t *extract_parent_dir(const wchar_t *file_path)
 {
     size_t len = wcslen(file_path);
@@ -537,6 +552,8 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
     int rc = PYLOROS_WIN_ERR_ARGUMENT;
     trusted_sids sids;
     int sids_init = 0;
+    wchar_t *norm_bridge = NULL;
+    wchar_t *norm_core = NULL;
     HANDLE h_bridge = INVALID_HANDLE_VALUE;
     HANDLE h_core = INVALID_HANDLE_VALUE;
     HMODULE core_mod = NULL;
@@ -563,8 +580,14 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
     if (is_windows_unc_or_device_path_w(bridge_path, bridge_len) ||
         is_windows_unc_or_device_path_w(core_path, core_len) ||
         !is_windows_drive_absolute_path_w(bridge_path, bridge_len) ||
-        !is_windows_drive_absolute_path_w(core_path, core_len) ||
-        !check_same_parent_directory(bridge_path, core_path)) {
+        !is_windows_drive_absolute_path_w(core_path, core_len)) {
+        rc = PYLOROS_WIN_ERR_PATH;
+        goto poison;
+    }
+    norm_bridge = dup_backslash_path(bridge_path);
+    norm_core = dup_backslash_path(core_path);
+    if (norm_bridge == NULL || norm_core == NULL ||
+        !check_same_parent_directory(norm_bridge, norm_core)) {
         rc = PYLOROS_WIN_ERR_PATH;
         goto poison;
     }
@@ -584,7 +607,7 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
         rc = PYLOROS_WIN_ERR_IDENTITY;
         goto poison;
     }
-    h_bridge = CreateFileW(bridge_path, FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ,
+    h_bridge = CreateFileW(norm_bridge, FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ,
                            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h_bridge == INVALID_HANDLE_VALUE || !check_regular_non_reparse_file(h_bridge)) {
         rc = PYLOROS_WIN_ERR_OPEN;
@@ -600,7 +623,7 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
     }
 
     /* 2. Open pyloros.dll with share READ only; keep the handle for the life of the module. */
-    h_core = CreateFileW(core_path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL,
+    h_core = CreateFileW(norm_core, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL,
                          FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h_core == INVALID_HANDLE_VALUE || !check_regular_non_reparse_file(h_core)) {
         rc = PYLOROS_WIN_ERR_OPEN;
@@ -621,7 +644,7 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
 
     /* 3. Prevention before load: raw DACL of pyloros.dll + shared directory chain up to root. */
     if (!check_handle_acl(h_core, FORBIDDEN_FILE_MASK, &sids) ||
-        !check_directory_chain(core_path, &sids)) {
+        !check_directory_chain(norm_core, &sids)) {
         rc = PYLOROS_WIN_ERR_ACL;
         goto poison;
     }
@@ -634,20 +657,35 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
         goto poison;
     }
 
-    /* 5. Load pyloros.dll by full real path, restricting its static imports to System32. */
-    core_mod = LoadLibraryExW(core_path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    /* 5. Refuse if a module was already loaded from norm_core (e.g. loaded earlier, renamed on
+     *    disk, and replaced at norm_core, where LoadLibraryExW could return the old image while
+     *    its PEB FullDllName resolves to the newly placed file). A lookalike pyloros.dll loaded
+     *    from a different directory has a different FullDllName and is unaffected. */
+    {
+        HMODULE existing_mod = NULL;
+        if (GetModuleHandleW(norm_core) != NULL ||
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               norm_core, &existing_mod) != 0 ||
+            existing_mod != NULL) {
+            rc = PYLOROS_WIN_ERR_IDENTITY;
+            goto poison;
+        }
+    }
+
+    /* 6. Load pyloros.dll by full real path, restricting its static imports to System32. */
+    core_mod = LoadLibraryExW(norm_core, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (core_mod == NULL) {
         rc = PYLOROS_WIN_ERR_LOAD;
         goto poison;
     }
 
-    /* 6. Verify the returned HMODULE resolves to the exact VolumeSerialNumber + FileId checked. */
+    /* 7. Verify the returned HMODULE resolves to the exact VolumeSerialNumber + FileId checked. */
     if (!verify_module_matches_handle(core_mod, h_core)) {
         rc = PYLOROS_WIN_ERR_IDENTITY;
         goto poison;
     }
 
-    /* 7. Bind all 10 ABI 1.0 exports strictly from core_mod and check ABI version. */
+    /* 8. Bind all 10 ABI 1.0 exports strictly from core_mod and check ABI version. */
     pyloros_api_table table;
     if (!bind_api_table(core_mod, &table)) {
         rc = PYLOROS_WIN_ERR_SYMBOL;
@@ -667,6 +705,8 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
 
     (void)CloseHandle(h_bridge);
     free_trusted_sids(&sids);
+    free(norm_core);
+    free(norm_bridge);
     ReleaseSRWLockExclusive(&g_loader_lock);
     return PYLOROS_WIN_OK;
 
@@ -679,6 +719,8 @@ poison:
         (void)CloseHandle(h_bridge);
     if (sids_init)
         free_trusted_sids(&sids);
+    free(norm_core);
+    free(norm_bridge);
     memset(&g_api, 0, sizeof g_api);
     (void)InterlockedExchange(&g_state, PYLOROS_WIN_STATE_POISONED);
     ReleaseSRWLockExclusive(&g_loader_lock);
