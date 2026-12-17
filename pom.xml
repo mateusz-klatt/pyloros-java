@@ -41,7 +41,7 @@
     <sonar.host.url>https://sonarcloud.io</sonar.host.url>
     <!-- Java sources plus the JNI bridge (C, analysed from build/native/compile_commands.json). -->
     <sonar.sources>pom.xml,src/main/java,native/jni</sonar.sources>
-    <sonar.tests>src/test/java,native/mock</sonar.tests>
+    <sonar.tests>src/test/java,examples/src/main/java,native/mock</sonar.tests>
     <sonar.cfamily.compile-commands>${project.basedir}/build/native/compile_commands.json</sonar.cfamily.compile-commands>
     <!-- Test groups: "mock" needs the test double, "real-lib" the real libpyloros. -->
     <pyloros.test.excludedGroups>real-lib</pyloros.test.excludedGroups>
@@ -82,6 +82,22 @@
             <arg>-Werror</arg>
           </compilerArgs>
         </configuration>
+        <executions>
+          <!-- Compile examples/ into target/test-classes only so CI and Sonar verify them
+               under -Xlint:all -Werror without bundling any example/demo code into the SDK jar. -->
+          <execution>
+            <id>compile-examples</id>
+            <phase>process-test-resources</phase>
+            <goals>
+              <goal>testCompile</goal>
+            </goals>
+            <configuration>
+              <compileSourceRoots>
+                <compileSourceRoot>${project.basedir}/examples/src/main/java</compileSourceRoot>
+              </compileSourceRoots>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

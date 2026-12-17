@@ -40,6 +40,15 @@ class JarLicenseIT {
             throw new AssertionError("project LICENSE is not the full Apache-2.0 text");
         }
         try (JarFile jf = new JarFile(jar.toFile())) {
+            var entries = jf.entries();
+            while (entries.hasMoreElements()) {
+                String entryName = entries.nextElement().getName();
+                if (entryName.startsWith("ie/klatt/pyloros/example/")
+                        || entryName.contains("Demo")
+                        || entryName.contains("Simulation")) {
+                    throw new AssertionError("example/simulation entry leaked into SDK jar: " + entryName);
+                }
+            }
             for (Map.Entry<String, byte[]> want : Map.of(
                     "META-INF/LICENSE", license, "META-INF/NOTICE", notice).entrySet()) {
                 ZipEntry e = jf.getEntry(want.getKey());
@@ -108,5 +117,14 @@ class JarLicenseIT {
         byte[] other = "MIT License\n".getBytes(StandardCharsets.UTF_8);
         Path jar = jarWith(dir, "other.jar", Map.of("META-INF/LICENSE", other, "META-INF/NOTICE", notice()));
         assertThrows(AssertionError.class, () -> check(jar, other, notice()));
+    }
+
+    @Test
+    void rejectsAJarContainingExampleOrSimulationClasses(@TempDir Path dir) throws IOException {
+        Path jar = jarWith(dir, "leaked-demo.jar", Map.of(
+                "META-INF/LICENSE", license(),
+                "META-INF/NOTICE", notice(),
+                "ie/klatt/pyloros/example/PylorosConsoleDemo.class", new byte[] {0x01}));
+        assertThrows(AssertionError.class, () -> check(jar, license(), notice()));
     }
 }

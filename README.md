@@ -17,6 +17,7 @@ Maven coordinates `ie.klatt.pyloros:pyloros:0.1.0-SNAPSHOT`, Java package
 | `native/mock/pyloros_mock.c` | Scripted libpyloros test double, no network or reader |
 | `src/main/java/ie/klatt/pyloros` | Public API: `NativeLibraries`, `RemoteClient`, `AuthenticationRequest`, `PromptHandler`, `AuthenticationResult` |
 | `src/test/java/ie/klatt/pyloros` | JUnit 5 contract tests through the real bridge; fresh-JVM probes for loading and ABI checks |
+| `examples/` | Standalone console demo (`--demo` loopback simulation and real `serve-proxy` mode), kept outside the SDK JAR |
 | `native/asan-jvm/bin/java` | JVM wrapper that injects the ASan runtime for `run-sanitizers.sh` |
 
 ## Use
