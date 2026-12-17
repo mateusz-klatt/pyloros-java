@@ -1,9 +1,11 @@
 package ie.klatt.pyloros;
 
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
+import java.util.HexFormat;
 
 /**
  * Checks that need a JVM in which Pyloros was never loaded. Started as a
@@ -15,18 +17,26 @@ public final class FreshJvmProbe {
     public static void main(String[] args) throws Exception {
         Path lib = TestNatives.library();
         Path bridge = TestNatives.bridge();
+        Path mockConfig = Path.of(TestNatives.windows() ? "C:\\pyloros\\remote.conf" : "/etc/pyloros/remote.conf");
         switch (args[0]) {
             case "abi-reject" -> {
                 try {
                     TestNatives.load();
                     fail("loaded a library with an unsupported ABI");
                 } catch (UnsatisfiedLinkError e) {
+                    // Verify no part of the API is usable after a failed initialization.
+                    expect(IllegalStateException.class, "open after failed ABI init",
+                            () -> RemoteClient.open(mockConfig));
+                    if (TestNatives.windows()) {
+                        expect(SecurityException.class, "Windows reload must fail permanently",
+                                TestNatives::load);
+                    }
                     System.out.println("probe ok");
                 }
             }
             case "fresh-load" -> {
                 try {
-                    RemoteClient.open(Path.of("/etc/pyloros/remote.conf"));
+                    RemoteClient.open(mockConfig);
                     fail("opened before load");
                 } catch (IllegalStateException expected) {
                     // not loaded yet
@@ -38,11 +48,44 @@ public final class FreshJvmProbe {
                     // digest mismatch, nothing loaded
                 }
                 TestNatives.load();
-                RemoteClient.open(Path.of("/etc/pyloros/remote.conf")).close();
+                RemoteClient.open(mockConfig).close();
                 System.out.println("probe ok");
             }
             case "loader-checks" -> {
                 loaderChecks(lib, bridge);
+                System.out.println("probe ok");
+            }
+            case "win-expect-refuse" -> {
+                Path candLib = Path.of(args[1]);
+                String libSha = args[2];
+                Path candBridge = Path.of(args[3]);
+                String bridgeSha = args[4];
+                expect(SecurityException.class, "Windows path alias refusal: " + candLib,
+                        () -> NativeLibraries.load(candLib, libSha, candBridge, bridgeSha));
+                expect(IllegalStateException.class, "open after refused Windows path",
+                        () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
+            case "win-expect-allow" -> {
+                Path candLib = Path.of(args[1]);
+                String libSha = args[2];
+                Path candBridge = Path.of(args[3]);
+                String bridgeSha = args[4];
+                NativeLibraries.load(candLib, libSha, candBridge, bridgeSha);
+                RemoteClient.open(mockConfig).close();
+                System.out.println("probe ok");
+            }
+            case "win-native-raw-refuse" -> {
+                System.load(args[1]);
+                byte[] coreSha = HexFormat.of().parseHex(args[4]);
+                int rc = NativeApi.loadCore(args[2], args[3], coreSha);
+                if (rc != -4 && rc != -5) {
+                    fail("expected PYLOROS_WIN_ERR_PATH (-4) or OPEN (-5), got " + rc);
+                }
+                int retryRc = NativeApi.loadCore(args[2], args[3], coreSha);
+                if (retryRc != -2) {
+                    fail("expected PYLOROS_WIN_ERR_POISONED (-2) on retry, got " + retryRc);
+                }
                 System.out.println("probe ok");
             }
             default -> fail("unknown probe");
@@ -88,6 +131,16 @@ public final class FreshJvmProbe {
                 () -> NativeLibraries.load(lib, "zz".repeat(32), bridge, bridgeSha));
         expect(IllegalArgumentException.class, "digest too short",
                 () -> NativeLibraries.load(lib, "00".repeat(31), bridge, bridgeSha));
+        if (TestNatives.windows()) {
+            expect(SecurityException.class, "UNC library path",
+                    () -> NativeLibraries.load(Path.of("\\\\server\\share\\pyloros.dll"), libSha,
+                            Path.of("\\\\server\\share\\pyloros_jni.dll"), bridgeSha));
+            checkWindowsExtendedPaths(dir, name, bridgeName, libSha, bridgeSha);
+            expect(SecurityException.class, "missing directory",
+                    () -> NativeLibraries.load(dir.resolve("missing").resolve(name), libSha,
+                            dir.resolve("missing").resolve(bridgeName), bridgeSha));
+            return;
+        }
         expect(SecurityException.class, "missing directory",
                 () -> NativeLibraries.load(dir.resolve("missing").resolve(name), libSha,
                         dir.resolve("missing").resolve(bridgeName), bridgeSha));
@@ -131,6 +184,39 @@ public final class FreshJvmProbe {
             try (var walk = Files.walk(work)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
+        }
+    }
+
+    /**
+     * JDK 17 rejects {@code \\?\} in {@link Path#of} with {@link InvalidPathException};
+     * JDK 21 parses {@code \\?\UNC\server\share\...} into UNC {@code \\server\share\...}
+     * (which {@link NativeLibraries#load} refuses with {@link SecurityException}) and
+     * strips {@code \\?\} from {@code \\?\C:\...} to a normal drive path without prefix.
+     */
+    private static void checkWindowsExtendedPaths(Path dir, String name, String bridgeName,
+                                                  String libSha, String bridgeSha) {
+        try {
+            Path uncLib = Path.of("\\\\?\\UNC\\server\\share\\pyloros.dll");
+            Path uncBridge = Path.of("\\\\?\\UNC\\server\\share\\pyloros_jni.dll");
+            expect(SecurityException.class, "\\\\?\\UNC library path",
+                    () -> NativeLibraries.load(uncLib, libSha, uncBridge, bridgeSha));
+        } catch (InvalidPathException expectedOnJdk17) {
+            // JDK 17 rejects '?' before NativeLibraries.load is entered.
+        }
+        Path missingDir = dir.resolve("missing-ext");
+        try {
+            Path extLib = Path.of("\\\\?\\" + missingDir.resolve(name));
+            Path extBridge = Path.of("\\\\?\\" + missingDir.resolve(bridgeName));
+            if (extLib.toString().startsWith("\\\\?\\")) {
+                expect(SecurityException.class, "unstripped \\\\?\\ prefix",
+                        () -> NativeLibraries.load(extLib, libSha, extBridge, bridgeSha));
+            } else {
+                // JDK 21 stripped \\?\ to a regular drive path, checked as a normal path.
+                expect(SecurityException.class, "stripped \\\\?\\ missing directory",
+                        () -> NativeLibraries.load(extLib, libSha, extBridge, bridgeSha));
+            }
+        } catch (InvalidPathException expectedOnJdk17) {
+            // JDK 17 rejects '?' before NativeLibraries.load is entered.
         }
     }
 

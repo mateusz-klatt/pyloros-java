@@ -35,25 +35,30 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 @Tag("mock")
 class ContractTest {
-    private static final Path CONFIG = Path.of("/etc/pyloros/remote.conf");
     private static final AccountKey KEY0 = key(Profile.PIV_P256, "synthetic-0");
     private static final AccountKey KEY1 = key(Profile.PIV_P256, "synthetic-1");
     private static final AccountKey EMV = key(Profile.MASTERCARD_CDA, "synthetic-cda");
 
+    private static Path config;
     private static RemoteClient client;
     private static ExecutorService pool;
 
     @BeforeAll
     static void open() throws Exception {
         TestNatives.load();
-        client = RemoteClient.open(CONFIG);
+        config = TestNatives.dir().resolve("remote.conf");
+        client = RemoteClient.open(config);
         pool = Executors.newFixedThreadPool(4);
     }
 
     @AfterAll
     static void close() {
-        pool.shutdownNow();
-        client.close();
+        if (pool != null) {
+            pool.shutdownNow();
+        }
+        if (client != null) {
+            client.close();
+        }
     }
 
     private static AccountKey key(Profile p, String label) {
@@ -105,7 +110,7 @@ class ContractTest {
 
     @Test
     void unsafeConfigIsAConfigError() {
-        assertCode(ErrorCode.CONFIG, () -> RemoteClient.open(Path.of("/etc/pyloros/bad-ca.conf")));
+        assertCode(ErrorCode.CONFIG, () -> RemoteClient.open(config.resolveSibling("bad-ca.conf")));
     }
 
     @Test
@@ -190,7 +195,7 @@ class ContractTest {
 
     @Test
     void errorFromTheHandlerCancelsAndPropagates() {
-        try (RemoteClient own = RemoteClient.open(CONFIG)) {
+        try (RemoteClient own = RemoteClient.open(config)) {
             Error boom = new Error("ui crashed");
             Error seen = assertThrows(Error.class, () -> own.authenticate(req("mock:instant:0", KEY0), p -> {
                 throw boom;
@@ -213,7 +218,7 @@ class ContractTest {
 
     @Test
     void rejectedExecutorReleasesTheAttempt() {
-        try (RemoteClient own = RemoteClient.open(CONFIG)) {
+        try (RemoteClient own = RemoteClient.open(config)) {
             assertThrows(java.util.concurrent.RejectedExecutionException.class,
                     () -> own.authenticateAsync(req("mock:hang", KEY0), p -> {}, r -> {
                         throw new java.util.concurrent.RejectedExecutionException("full");
@@ -305,7 +310,7 @@ class ContractTest {
 
     @Test
     void asyncCancelReachesNativeAndReleases() throws Exception {
-        try (RemoteClient own = RemoteClient.open(CONFIG)) {
+        try (RemoteClient own = RemoteClient.open(config)) {
             CompletableFuture<AuthenticationResult> f =
                     own.authenticateAsync(req("mock:hang", KEY0), p -> {}, pool);
             Thread.sleep(50);
@@ -335,7 +340,7 @@ class ContractTest {
 
     @Test
     void everyFinishedAttemptIsReleasedAndDrainClosesToNewWork() throws Exception {
-        try (RemoteClient own = RemoteClient.open(CONFIG)) {
+        try (RemoteClient own = RemoteClient.open(config)) {
             for (String account : List.of("mock:verify:0", "mock:wrong-key", "mock:bad-code",
                     "mock:unacked", "mock:host-denied")) {
                 own.authenticate(req(account, KEY0), p -> {});
@@ -351,7 +356,7 @@ class ContractTest {
 
     @Test
     void closeTwiceReleasesOnce() {
-        RemoteClient own = RemoteClient.open(CONFIG);
+        RemoteClient own = RemoteClient.open(config);
         own.close();
         own.close();
         assertCode(ErrorCode.HANDLE, () -> own.drain(Duration.ZERO));

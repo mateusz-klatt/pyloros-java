@@ -2,9 +2,13 @@ package ie.klatt.pyloros;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
@@ -18,16 +22,71 @@ import java.util.Set;
 
 /**
  * Loads libpyloros and the JNI bridge from one protected directory, after
- * checking each file's SHA-256. libpyloros is loaded first by full path, then
- * the bridge, which finds it through its own rpath ($ORIGIN, @loader_path) or,
- * on Windows, as the module already loaded. The bridge checks the ABI in
- * JNI_OnLoad; a mismatch makes loading fail before any other call.
+ * checking each file's SHA-256.
+ *
+ * <p>On POSIX, libpyloros is loaded first by full path, then the bridge, which
+ * finds it through its rpath ({@code $ORIGIN} / {@code @loader_path}) and
+ * checks the ABI in {@code JNI_OnLoad}.
+ *
+ * <p>On Windows, both DLLs must reside in one protected directory on a directly
+ * mounted local disk. The bridge imports only Windows system DLLs (never
+ * {@code pyloros.dll}). Java rejects UNC and device prefixes before and after
+ * {@link Path#toRealPath}, opens both DLLs without write/delete sharing, checks
+ * both SHA-256 digests before loading anything, holds both handles across
+ * {@code System.load(bridge)} and {@code NativeApi.loadCore}, and keeps the
+ * bridge handle open for the lifetime of the JVM. {@code loadCore} independently
+ * verifies direct local-disk mounting ({@code GetDriveTypeW}, {@code QueryDosDeviceW},
+ * {@code FileRemoteProtocolInfo}, {@code GetFinalPathNameByHandleW}), raw DACLs,
+ * directory chain, core SHA-256, module identity, and ABI. Because mapped network
+ * drives ({@code Z:\}) and {@code subst} aliases are detected natively inside
+ * {@code loadCore} after {@code System.load(bridge)}, applications must never
+ * place either DLL on a network or {@code subst} drive. Any failure after the
+ * bridge is loaded refuses permanently in that JVM.
  */
 public final class NativeLibraries {
-    private static Path loadedLibrary;
-    private static Path loadedBridge;
-    private static byte[] loadedLibraryDigest;
-    private static byte[] loadedBridgeDigest;
+    static final int WIN_OK = 0;
+    static final int WIN_ERR_PATH = -4;
+    static final int WIN_ERR_ACL = -6;
+    static final int WIN_ERR_LOAD = -8;
+    static final int WIN_ERR_SYMBOL = -10;
+    static final int WIN_ERR_ABI = -11;
+
+    private static final String EXTENDED_OPEN_OPTION_CLASS = "com.sun.nio.file.ExtendedOpenOption";
+
+    static final Ops DEFAULT_OPS = new Ops() {
+        @Override
+        public boolean isWindows() {
+            return isWindowsOsName(System.getProperty("os.name", ""));
+        }
+
+        @Override
+        public Path toRealPath(Path path) throws IOException {
+            return path.toRealPath();
+        }
+
+        @Override
+        public boolean isRegularFile(Path path) throws IOException {
+            return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                    .isRegularFile();
+        }
+
+        @Override
+        public FileChannel openNoShare(Path path) throws IOException {
+            return openNoShareChannel(path);
+        }
+
+        @Override
+        public void loadLibrary(String path) {
+            System.load(path);
+        }
+
+        @Override
+        public int loadCore(String bridgePath, String corePath, byte[] coreSha256) {
+            return NativeApi.loadCore(bridgePath, corePath, coreSha256);
+        }
+    };
+
+    private static final Loader DEFAULT = new Loader(DEFAULT_OPS);
 
     private NativeLibraries() {}
 
@@ -37,50 +96,342 @@ public final class NativeLibraries {
      * @param bridge        absolute path of the JNI bridge in the same directory
      * @param bridgeSha256  expected SHA-256 of the bridge, hex
      */
-    public static synchronized void load(Path library, String librarySha256, Path bridge,
-                                         String bridgeSha256) {
-        Objects.requireNonNull(library, "library");
-        Objects.requireNonNull(bridge, "bridge");
-        byte[] libDigest = parseDigest(librarySha256);
-        byte[] bridgeDigest = parseDigest(bridgeSha256);
-        if (loadedLibrary != null) {
-            // A repeated call must name the same files and the same verified digests.
-            if (loadedLibrary.equals(library) && loadedBridge.equals(bridge)
-                    && MessageDigest.isEqual(loadedLibraryDigest, libDigest)
-                    && MessageDigest.isEqual(loadedBridgeDigest, bridgeDigest)) {
-                return;
+    public static void load(Path library, String librarySha256, Path bridge, String bridgeSha256) {
+        DEFAULT.load(library, librarySha256, bridge, bridgeSha256);
+    }
+
+    static void requireLoaded() {
+        DEFAULT.requireLoaded();
+    }
+
+    /** Package-private OS abstraction so Windows orchestration can be unit-tested on any host. */
+    interface Ops {
+        boolean isWindows();
+
+        Path toRealPath(Path path) throws IOException;
+
+        boolean isRegularFile(Path path) throws IOException;
+
+        FileChannel openNoShare(Path path) throws IOException;
+
+        void loadLibrary(String path);
+
+        int loadCore(String bridgePath, String corePath, byte[] coreSha256);
+    }
+
+    /** Isolated loader state machine; {@link #DEFAULT} is immutable and always uses {@link #DEFAULT_OPS}. */
+    static final class Loader {
+        private final Ops ops;
+        private Path loadedLibrary;
+        private Path loadedBridge;
+        private byte[] loadedLibraryDigest;
+        private byte[] loadedBridgeDigest;
+        private FileChannel heldBridgeChannel;
+        private boolean permanentlyFailed;
+
+        Loader(Ops ops) {
+            this.ops = Objects.requireNonNull(ops, "ops");
+        }
+
+        synchronized void load(Path library, String librarySha256, Path bridge, String bridgeSha256) {
+            Objects.requireNonNull(library, "library");
+            Objects.requireNonNull(bridge, "bridge");
+            byte[] libDigest = parseDigest(librarySha256);
+            byte[] bridgeDigest = parseDigest(bridgeSha256);
+            if (permanentlyFailed) {
+                throw new SecurityException("Pyloros native initialization failed permanently in this JVM");
             }
-            throw new IllegalStateException("a different Pyloros library is already loaded");
+            if (loadedLibrary != null) {
+                // A repeated call must name the same files and the same verified digests.
+                if (loadedLibrary.equals(library) && loadedBridge.equals(bridge)
+                        && MessageDigest.isEqual(loadedLibraryDigest, libDigest)
+                        && MessageDigest.isEqual(loadedBridgeDigest, bridgeDigest)) {
+                    return;
+                }
+                throw new IllegalStateException("a different Pyloros library is already loaded");
+            }
+            if (ops.isWindows()) {
+                loadWindows(library, libDigest, bridge, bridgeDigest);
+            } else {
+                loadPosix(library, libDigest, bridge, bridgeDigest);
+            }
+            loadedLibrary = library;
+            loadedBridge = bridge;
+            loadedLibraryDigest = libDigest;
+            loadedBridgeDigest = bridgeDigest;
         }
-        if (!library.isAbsolute() || !bridge.isAbsolute()
-                || !library.normalize().equals(library) || !bridge.normalize().equals(bridge)) {
-            throw new IllegalArgumentException("library paths must be absolute and normalized");
+
+        synchronized void requireLoaded() {
+            if (loadedLibrary == null) {
+                throw new IllegalStateException("call NativeLibraries.load first");
+            }
         }
-        if (!Objects.equals(library.getParent(), bridge.getParent())) {
-            throw new IllegalArgumentException("library and bridge must share one directory");
+
+        synchronized boolean isBridgeChannelOpen() {
+            return heldBridgeChannel != null && heldBridgeChannel.isOpen();
         }
-        checkDirectory(library.getParent());
-        verify(library, libDigest);
-        verify(bridge, bridgeDigest);
-        System.load(library.toString());
-        System.load(bridge.toString());
-        int v = NativeApi.abiVersion();
-        if ((v >>> 16) != (Abi.VERSION_1_0 >>> 16) || (v & 0xffff) < (Abi.VERSION_1_0 & 0xffff)) {
-            throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
+
+        synchronized void closeHeldChannelForTests() {
+            closeQuietly(heldBridgeChannel);
+            heldBridgeChannel = null;
         }
-        loadedLibrary = library;
-        loadedBridge = bridge;
-        loadedLibraryDigest = libDigest;
-        loadedBridgeDigest = bridgeDigest;
+
+        private void loadPosix(Path library, byte[] libDigest, Path bridge, byte[] bridgeDigest) {
+            if (!library.isAbsolute() || !bridge.isAbsolute()
+                    || !library.normalize().equals(library) || !bridge.normalize().equals(bridge)) {
+                throw new IllegalArgumentException("library paths must be absolute and normalized");
+            }
+            if (!Objects.equals(library.getParent(), bridge.getParent())) {
+                throw new IllegalArgumentException("library and bridge must share one directory");
+            }
+            checkDirectoryPosix(library.getParent());
+            verifyPosix(library, libDigest);
+            verifyPosix(bridge, bridgeDigest);
+            ops.loadLibrary(library.toString());
+            ops.loadLibrary(bridge.toString());
+            int v = NativeApi.abiVersion();
+            if ((v >>> 16) != (Abi.VERSION_1_0 >>> 16) || (v & 0xffff) < (Abi.VERSION_1_0 & 0xffff)) {
+                throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
+            }
+        }
+
+        private void loadWindows(Path library, byte[] libDigest, Path bridge, byte[] bridgeDigest) {
+            validateWindowsInputPath(library);
+            validateWindowsInputPath(bridge);
+            if (!sameWindowsParent(library.toString(), bridge.toString())) {
+                throw new IllegalArgumentException("library and bridge must share one directory");
+            }
+            Path realLib = resolveRealWindowsPath(library);
+            Path realBridge = resolveRealWindowsPath(bridge);
+            if (!sameWindowsParent(realLib.toString(), realBridge.toString())) {
+                throw new SecurityException("library and bridge must resolve to one directory");
+            }
+            loadWindowsResolved(realLib, libDigest, realBridge, bridgeDigest);
+        }
+
+        private Path resolveRealWindowsPath(Path path) {
+            Path resolved;
+            try {
+                resolved = ops.toRealPath(path);
+            } catch (IOException e) {
+                throw new SecurityException("library path cannot be resolved", e);
+            }
+            String raw = resolved.toString();
+            rejectWindowsUncOrDevicePath(raw);
+            if (!isWindowsDriveAbsolutePath(raw)) {
+                throw new SecurityException("resolved library path must be drive-absolute");
+            }
+            return resolved;
+        }
+
+        private void loadWindowsResolved(Path realLib, byte[] libDigest, Path realBridge,
+                                         byte[] bridgeDigest) {
+            // Keep bridgeChannel open for the lifetime of the JVM once System.load(bridge)
+            // succeeds (even if loadCore subsequently refuses); keep coreChannel open across
+            // System.load(bridge) and loadCore so neither file can be swapped between the
+            // Java pre-check and native verification.
+            FileChannel bridgeChannel = openRegularNoShare(realBridge);
+            FileChannel coreChannel = null;
+            try {
+                verifyChannelDigest(bridgeChannel, bridgeDigest);
+                coreChannel = openRegularNoShare(realLib);
+                verifyChannelDigest(coreChannel, libDigest);
+            } catch (IOException e) {
+                closeQuietly(coreChannel);
+                closeQuietly(bridgeChannel);
+                throw new SecurityException("library is not readable", e);
+            } catch (RuntimeException | Error t) {
+                closeQuietly(coreChannel);
+                closeQuietly(bridgeChannel);
+                throw t;
+            }
+            try {
+                loadBridgeAndCore(realBridge, bridgeChannel, realLib, libDigest);
+            } finally {
+                // coreChannel was opened read-only for the pre-load window; once loadCore
+                // returns (holding its own permanent native handle on success or poisoning
+                // on failure), closing Java's pre-check handle must never diverge Java/JNI.
+                closeQuietly(coreChannel);
+                if (heldBridgeChannel != bridgeChannel) {
+                    closeQuietly(bridgeChannel);
+                }
+            }
+        }
+
+        private void loadBridgeAndCore(Path realBridge, FileChannel bridgeChannel,
+                                       Path realLib, byte[] libDigest) {
+            boolean bridgeLoaded = false;
+            boolean succeeded = false;
+            try {
+                ops.loadLibrary(realBridge.toString());
+                bridgeLoaded = true;
+                heldBridgeChannel = bridgeChannel;
+                int rc = ops.loadCore(realBridge.toString(), realLib.toString(), libDigest);
+                if (rc == WIN_ERR_ABI) {
+                    throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
+                }
+                if (rc == WIN_ERR_LOAD || rc == WIN_ERR_SYMBOL) {
+                    throw new UnsatisfiedLinkError("failed to load or bind pyloros.dll (rc=" + rc + ")");
+                }
+                if (rc == WIN_ERR_PATH) {
+                    throw new SecurityException(
+                            "Windows library path must reside on a directly mounted local disk without "
+                            + "subst aliases, mapped network drives, 8.3 short names, or reparse points (rc=-4)");
+                }
+                if (rc == WIN_ERR_ACL) {
+                    throw new SecurityException(
+                            "Windows library or ancestor directory ACL/owner is untrusted (rc=-6); "
+                            + "install both DLLs in a directory whose entire parent chain to the drive root "
+                            + "grants write/add-file/delete/delete-child/DAC/owner rights only to the "
+                            + "current user, SYSTEM, Administrators, or TrustedInstaller");
+                }
+                if (rc != WIN_OK) {
+                    throw new SecurityException("Windows native library verification failed (rc=" + rc + ")");
+                }
+                succeeded = true;
+            } finally {
+                if (bridgeLoaded && !succeeded) {
+                    permanentlyFailed = true;
+                }
+            }
+        }
+
+        private FileChannel openRegularNoShare(Path realPath) {
+            try {
+                if (!ops.isRegularFile(realPath)) {
+                    throw new SecurityException("library is not a regular file");
+                }
+                return ops.openNoShare(realPath);
+            } catch (IOException | UnsupportedOperationException e) {
+                throw new SecurityException("library cannot be opened without write/delete sharing", e);
+            }
+        }
     }
 
-    static synchronized void requireLoaded() {
-        if (loadedLibrary == null) {
-            throw new IllegalStateException("call NativeLibraries.load first");
+    static boolean isWindowsOsName(String osName) {
+        return osName != null && osName.toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
+    static boolean isWindowsUncOrDevicePath(String raw) {
+        if (raw.length() >= 2 && isSeparator(raw.charAt(0)) && isSeparator(raw.charAt(1))) {
+            return true;
+        }
+        return raw.length() >= 4 && isSeparator(raw.charAt(0))
+                && raw.charAt(1) == '?' && raw.charAt(2) == '?' && isSeparator(raw.charAt(3));
+    }
+
+    static boolean isWindowsDriveAbsolutePath(String raw) {
+        if (raw.length() < 3) {
+            return false;
+        }
+        char drive = raw.charAt(0);
+        boolean letter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+        return letter && raw.charAt(1) == ':' && isSeparator(raw.charAt(2)) && raw.indexOf(':', 2) < 0;
+    }
+
+    static void rejectWindowsUncOrDevicePath(String raw) {
+        if (isWindowsUncOrDevicePath(raw)) {
+            throw new SecurityException("UNC and device paths are refused");
         }
     }
 
-    private static void checkDirectory(Path dir) {
+    static void validateWindowsInputPath(Path path) {
+        String raw = path.toString();
+        rejectWindowsUncOrDevicePath(raw);
+        if (!isWindowsDriveAbsolutePath(raw) || !path.normalize().equals(path) || hasDotSegments(raw)) {
+            throw new IllegalArgumentException("library paths must be drive-absolute and normalized");
+        }
+    }
+
+    private static boolean hasDotSegments(String raw) {
+        int start = 3;
+        int len = raw.length();
+        while (start <= len) {
+            int end = start;
+            while (end < len && !isSeparator(raw.charAt(end))) {
+                end++;
+            }
+            int segLen = end - start;
+            if ((segLen == 1 && raw.charAt(start) == '.')
+                    || (segLen == 2 && raw.charAt(start) == '.' && raw.charAt(start + 1) == '.')) {
+                return true;
+            }
+            start = end + 1;
+        }
+        return false;
+    }
+
+    private static boolean sameWindowsParent(String a, String b) {
+        String pa = windowsParent(a);
+        String pb = windowsParent(b);
+        return pa != null && pb != null && pa.equalsIgnoreCase(pb);
+    }
+
+    static String windowsParent(String raw) {
+        String norm = raw.replace('/', '\\');
+        int lastSep = norm.lastIndexOf('\\');
+        if (lastSep < 2 || lastSep == norm.length() - 1) {
+            return null;
+        }
+        return lastSep == 2 ? norm.substring(0, 3) : norm.substring(0, lastSep);
+    }
+
+    private static boolean isSeparator(char ch) {
+        return ch == '\\' || ch == '/';
+    }
+
+    static FileChannel openNoShareChannel(Path path) throws IOException {
+        OpenOption noWrite = resolveExtendedOpenOption(EXTENDED_OPEN_OPTION_CLASS, "NOSHARE_WRITE");
+        OpenOption noDelete = resolveExtendedOpenOption(EXTENDED_OPEN_OPTION_CLASS, "NOSHARE_DELETE");
+        return FileChannel.open(path, StandardOpenOption.READ, noWrite, noDelete);
+    }
+
+    /**
+     * Resolves {@code com.sun.nio.file.ExtendedOpenOption} constants reflectively
+     * so compilation under {@code --release 17 -Xlint:all -Werror} stays warning-free
+     * while still failing closed if the JDK lacks share-mode options.
+     */
+    static OpenOption resolveExtendedOpenOption(String className, String constantName) {
+        try {
+            Object[] constants = Class.forName(className).getEnumConstants();
+            if (constants != null) {
+                for (Object c : constants) {
+                    if (c instanceof Enum<?> e && c instanceof OpenOption opt
+                            && e.name().equals(constantName)) {
+                        return opt;
+                    }
+                }
+            }
+        } catch (ClassNotFoundException e) {
+            throw new SecurityException("Windows share-mode option unavailable: " + constantName, e);
+        }
+        throw new SecurityException("Missing Windows share-mode option: " + constantName);
+    }
+
+    private static void verifyChannelDigest(FileChannel channel, byte[] expected) throws IOException {
+        MessageDigest md = newSha256();
+        ByteBuffer buf = ByteBuffer.allocate(65536);
+        while (channel.read(buf) > 0) {
+            buf.flip();
+            md.update(buf);
+            buf.clear();
+        }
+        if (!MessageDigest.isEqual(md.digest(), expected)) {
+            throw new SecurityException("library digest mismatch");
+        }
+    }
+
+    private static void closeQuietly(FileChannel channel) {
+        if (channel != null) {
+            try {
+                channel.close();
+            } catch (IOException ignored) {
+                // Best-effort cleanup on failure.
+            }
+        }
+    }
+
+    private static void checkDirectoryPosix(Path dir) {
         try {
             BasicFileAttributes a = Files.readAttributes(dir, BasicFileAttributes.class,
                     LinkOption.NOFOLLOW_LINKS);
@@ -92,7 +443,7 @@ public final class NativeLibraries {
                 checkNotWritableByOthers(p);
             }
         } catch (IOException e) {
-            throw new SecurityException("library directory is not readable");
+            throw new SecurityException("library directory is not readable", e);
         }
     }
 
@@ -100,7 +451,7 @@ public final class NativeLibraries {
         PosixFileAttributeView view = Files.getFileAttributeView(p, PosixFileAttributeView.class,
                 LinkOption.NOFOLLOW_LINKS);
         if (view == null) {
-            return; // Windows: protect the directory with ACLs; the digest still applies
+            throw new SecurityException("POSIX file attributes are unavailable");
         }
         PosixFileAttributes a = view.readAttributes();
         String owner = a.owner().getName();
@@ -120,7 +471,7 @@ public final class NativeLibraries {
         try {
             expected = HexFormat.of().parseHex(expectedHex.toLowerCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("expected SHA-256 is not hex");
+            throw new IllegalArgumentException("expected SHA-256 is not hex", e);
         }
         if (expected.length != 32) {
             throw new IllegalArgumentException("expected SHA-256 must be 32 bytes");
@@ -128,7 +479,15 @@ public final class NativeLibraries {
         return expected;
     }
 
-    private static void verify(Path file, byte[] expected) {
+    private static MessageDigest newSha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void verifyPosix(Path file, byte[] expected) {
         try {
             BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class,
                     LinkOption.NOFOLLOW_LINKS);
@@ -136,7 +495,7 @@ public final class NativeLibraries {
                 throw new SecurityException("library is not a regular file");
             }
             checkNotWritableByOthers(file);
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            MessageDigest md = newSha256();
             try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] buf = new byte[65536];
                 for (int n; (n = in.read(buf)) > 0; ) {
@@ -147,9 +506,7 @@ public final class NativeLibraries {
                 throw new SecurityException("library digest mismatch");
             }
         } catch (IOException e) {
-            throw new SecurityException("library is not readable");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
+            throw new SecurityException("library is not readable", e);
         }
     }
 }
