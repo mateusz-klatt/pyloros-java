@@ -35,6 +35,7 @@ Never upload the CA signing key or the proxy's private key.
 |---|---|
 | Secrets `PYLOROS_CA_CERT_PEM`, `PYLOROS_CLIENT_CERT_PEM`, `PYLOROS_CLIENT_KEY_PEM` | PEM trust anchor, enrolled client certificate and matching private key |
 | Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted PIV P-256 public key of the release operator |
+| Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEY_PEM` | Card public key for `token_profile=mastercard-cda`. Leave unset to allow PIV only. |
 | Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
 | Variable `PYLOROS_PROMPT_RECIPIENT` | Public X25519 recipient from `age-keygen` on the operator's machine |
 | Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Access TCP hostname. Otherwise the runner connects directly to the configured server. |
@@ -53,8 +54,12 @@ changes Cloudflare policy or retries a failed Access login without credentials.
 3. Check the decrypted operation, Maven coordinates, commit, run ID and attempt
    against GitHub Actions. Check the reader name and code against Pyloros Tray before presenting
    your token. If anything differs, reject the request. An early proof, a
-   display failure, cancellation or expiry blocks upload. Only PIV is enabled.
-   The workflow cannot enforce the separate password and lockout required for EMV.
+   display failure, cancellation or expiry blocks upload. PIV is the default.
+   `token_profile=mastercard-cda` is an explicit owner opt-in: a Mastercard CDA
+   proof binds only 4 challenge bytes, so an earlier signature from the same card
+   can verify again (see SECURITY.md in the core repository). The workflow has no
+   password or failed-attempt lockout, so the protected environment review is the
+   primary control for that profile.
 
 The client acknowledges output of the encrypted prompt. It cannot verify that
 the operator decrypted or compared it. Token possession is verified for a fresh
