@@ -34,18 +34,34 @@ public final class AuthenticationRequest {
         this.allowResponseBeforeAck = b.allowResponseBeforeAck;
     }
 
+    /**
+     * Creates a new request builder.
+     *
+     * @return a new {@link Builder}
+     */
     public static Builder builder() {
         return new Builder();
     }
 
+    /**
+     * Returns the immutable snapshot of trusted keys in registry order.
+     *
+     * @return unmodifiable list of account keys
+     */
     public List<AccountKey> keys() {
         return keys;
     }
 
+    /**
+     * Returns the immutable set of allowed token profiles for this attempt.
+     *
+     * @return unmodifiable set of allowed profiles
+     */
     public Set<Profile> allowedProfiles() {
         return allowedProfiles;
     }
 
+    /** Builder for {@link AuthenticationRequest}. */
     public static final class Builder {
         private byte[] account;
         private final List<AccountKey> keys = new ArrayList<>();
@@ -62,7 +78,12 @@ public final class AuthenticationRequest {
             return this;
         }
 
-        /** 1..256 bytes of UTF-8 without NUL. */
+        /**
+         * Sets the opaque local account reference (1..256 bytes of UTF-8 without NUL).
+         *
+         * @param account opaque local account reference; prefer a per-session pseudonym
+         * @return this builder
+         */
         public Builder account(String account) {
             Objects.requireNonNull(account, "account");
             if (account.indexOf('\0') >= 0) {
@@ -79,18 +100,35 @@ public final class AuthenticationRequest {
             return this;
         }
 
+        /**
+         * Appends one trusted key to the request snapshot.
+         *
+         * @param key trusted account key
+         * @return this builder
+         */
         public Builder addKey(AccountKey key) {
             keys.add(Objects.requireNonNull(key, "key"));
             return this;
         }
 
+        /**
+         * Replaces the request key snapshot with the given keys in registry order.
+         *
+         * @param keys trusted account keys
+         * @return this builder
+         */
         public Builder keys(List<AccountKey> keys) {
             this.keys.clear();
             keys.forEach(this::addKey);
             return this;
         }
 
-        /** Defaults to {@link Profile#PIV_P256} only. */
+        /**
+         * Sets the allowed token profiles; defaults to {@link Profile#PIV_P256} only.
+         *
+         * @param profiles non-empty set of allowed profiles
+         * @return this builder
+         */
         public Builder allowedProfiles(Set<Profile> profiles) {
             Objects.requireNonNull(profiles, "profiles");
             if (profiles.isEmpty()) {
@@ -100,7 +138,13 @@ public final class AuthenticationRequest {
             return this;
         }
 
-        /** {@link Duration#ZERO} uses the client configuration; otherwise 100 ms..60 s. */
+        /**
+         * Sets the attempt timeout: {@link Duration#ZERO} uses the client configuration;
+         * otherwise 100 ms..60 s.
+         *
+         * @param timeout requested timeout duration
+         * @return this builder
+         */
         public Builder timeout(Duration timeout) {
             Objects.requireNonNull(timeout, "timeout");
             long ms = timeout.toMillis();
@@ -112,15 +156,23 @@ public final class AuthenticationRequest {
         }
 
         /**
-         * Accept a verified proof that arrived before the display ACK. Off by
-         * default: such a result is reported as {@link Outcome#EARLY_RESPONSE}.
+         * Controls whether to accept a verified proof that arrived before the display ACK.
+         * Off by default: such a result is reported as {@link Outcome#EARLY_RESPONSE}.
          * An absent, wrong or expired ACK can never be overridden.
+         *
+         * @param allow {@code true} to allow an early verified response after display ACK
+         * @return this builder
          */
         public Builder allowResponseBeforeAck(boolean allow) {
             this.allowResponseBeforeAck = allow;
             return this;
         }
 
+        /**
+         * Validates inputs and builds an immutable {@link AuthenticationRequest}.
+         *
+         * @return the built authentication request
+         */
         public AuthenticationRequest build() {
             if (account == null) {
                 throw new IllegalStateException("account is required");

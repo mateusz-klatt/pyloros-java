@@ -91,6 +91,8 @@ public final class NativeLibraries {
     private NativeLibraries() {}
 
     /**
+     * Loads and verifies the native {@code libpyloros} library and JNI bridge from one directory.
+     *
      * @param library       absolute path of libpyloros.so, libpyloros.dylib or pyloros.dll
      * @param librarySha256 expected SHA-256 of that file, hex
      * @param bridge        absolute path of the JNI bridge in the same directory

@@ -10,5 +10,11 @@ package ie.klatt.pyloros;
  */
 @FunctionalInterface
 public interface PromptHandler {
+    /**
+     * Displays the authentication prompt and returns only after it is visible to the user.
+     *
+     * @param prompt verified prompt metadata to render
+     * @throws Exception if the prompt could not be displayed
+     */
     void display(Prompt prompt) throws Exception;
 }

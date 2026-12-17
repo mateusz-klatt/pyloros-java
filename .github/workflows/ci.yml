@@ -93,6 +93,30 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/test_demo.sh
 
+      - name: Verify release profile packaging (sources, javadoc -Xdoclint:all, ephemeral GPG)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -P release package -DskipTests -Dgpg.skip=true
+          bash scripts/verify_release_artifacts.sh
+
+          gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-ci.XXXXXX")"
+          chmod 700 "$gpg_home"
+          cleanup_gpg() {
+            GNUPGHOME="$gpg_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+            rm -rf "$gpg_home"
+          }
+          trap cleanup_gpg EXIT
+
+          passphrase="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          export GNUPGHOME="$gpg_home"
+          export MAVEN_GPG_PASSPHRASE="$passphrase"
+          gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
+            --quick-generate-key "Pyloros CI Ephemeral Signing Test" default default never <<<"$passphrase"
+          mvn -B -ntp -P release verify -DskipTests -DskipITs
+          bash scripts/verify_release_artifacts.sh --verify-signatures
+
   sonar:
     name: sonar
     needs: test

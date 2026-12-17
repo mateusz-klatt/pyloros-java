@@ -25,7 +25,12 @@ public final class RemoteClient implements AutoCloseable {
         this.cleanable = NativeHandle.CLEANER.register(this, handle);
     }
 
-    /** Opens a client from an absolute remote.conf path. */
+    /**
+     * Opens a client from an absolute {@code remote.conf} path.
+     *
+     * @param config absolute path to {@code remote.conf}
+     * @return an open remote client
+     */
     public static RemoteClient open(Path config) {
         NativeLibraries.requireLoaded();
         Objects.requireNonNull(config, "config");
@@ -45,6 +50,10 @@ public final class RemoteClient implements AutoCloseable {
      * Runs one attempt on the calling thread. Interrupting the thread cancels
      * the attempt; the native terminal state decides a race with completion,
      * and the interrupt status is kept.
+     *
+     * @param request authentication inputs and key snapshot
+     * @param handler callback invoked to display the verified prompt
+     * @return terminal authentication result
      */
     public AuthenticationResult authenticate(AuthenticationRequest request, PromptHandler handler) {
         Objects.requireNonNull(request, "request");
@@ -58,6 +67,11 @@ public final class RemoteClient implements AutoCloseable {
      * Starts an attempt now and drives it on {@code executor}, which also calls
      * the prompt handler. Cancelling the future cancels the native attempt.
      * Input and capacity errors are thrown here, before any network work.
+     *
+     * @param request  authentication inputs and key snapshot
+     * @param handler  callback invoked to display the verified prompt
+     * @param executor executor used to poll the attempt and invoke {@code handler}
+     * @return future completing with the terminal authentication result
      */
     public CompletableFuture<AuthenticationResult> authenticateAsync(
             AuthenticationRequest request, PromptHandler handler, Executor executor) {
@@ -98,6 +112,9 @@ public final class RemoteClient implements AutoCloseable {
      * Stops new attempts and waits up to {@code maxWait} for outstanding ones.
      * Returns false if work remains; calling again later is safe. Never call
      * this from a finalizer or Cleaner.
+     *
+     * @param maxWait maximum time to wait for active attempts to finish
+     * @return {@code true} if all attempts drained within {@code maxWait}, {@code false} otherwise
      */
     public boolean drain(Duration maxWait) {
         Objects.requireNonNull(maxWait, "maxWait");

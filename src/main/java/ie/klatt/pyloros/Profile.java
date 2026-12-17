@@ -9,8 +9,11 @@ import java.util.Set;
  * starting the attempt and keep a persistent failed-attempt lockout per account.
  */
 public enum Profile {
+    /** NIST PIV P-256 hardware token profile. */
     PIV_P256(1),
+    /** Mastercard EMV CDA contactless profile. */
     MASTERCARD_CDA(2),
+    /** Visa EMV fDDA contactless profile. */
     VISA_FDDA(4);
 
     final int bit;
@@ -36,7 +39,11 @@ public enum Profile {
         return null;
     }
 
-    /** The profiles allowed when the application does not choose any. */
+    /**
+     * Returns the profiles allowed when the application does not choose any.
+     *
+     * @return mutable set containing {@link #PIV_P256}
+     */
     public static Set<Profile> defaults() {
         return EnumSet.of(PIV_P256);
     }

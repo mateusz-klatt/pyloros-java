@@ -1,0 +1,249 @@
+name: Release Maven Central
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA or release tag to build and verify
+        required: true
+        default: master
+        type: string
+      dry_run:
+        description: Dry run only (ephemeral GPG sign + local verify; never publishes to Maven Central)
+        required: true
+        default: true
+        type: boolean
+      auto_publish:
+        description: Auto-publish after Sonatype Central Portal validation (ignored when dry_run=true)
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: release-maven-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: Build, test, and verify release artifacts
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+      project_version: ${{ steps.resolve.outputs.project_version }}
+    steps:
+      - name: Validate requested ref format
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_REF" =~ ^[0-9A-Za-z._/-]{1,128}$ ]] || [[ "$REQUESTED_REF" == *".."* ]]; then
+            echo "::error::Invalid ref input format"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Resolve exact commit SHA and Maven version
+        id: resolve
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          version="$(python3 -c 'import xml.etree.ElementTree as ET; r=ET.parse("pom.xml").getroot(); print(r.findtext("{http://maven.apache.org/POM/4.0.0}version") or "")')"
+          if [[ -z "$version" ]]; then
+            echo "::error::Failed to read project version from pom.xml"
+            exit 1
+          fi
+          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "project_version=$version" >> "$GITHUB_OUTPUT"
+          echo "Resolved ref ${{ inputs.ref }} -> $sha (version $version)"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Run full contract tests, JaCoCo floors, and JarLicenseIT
+        run: ./run-tests.sh
+
+      - name: Build sources and strict Javadoc JARs (-P release)
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -P release package -DskipTests -Dgpg.skip=true
+          bash scripts/verify_release_artifacts.sh
+
+      - name: Dry-run ephemeral GPG signing and signature verification
+        if: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-dryrun.XXXXXX")"
+          chmod 700 "$gpg_home"
+          cleanup_gpg() {
+            GNUPGHOME="$gpg_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+            rm -rf "$gpg_home"
+          }
+          trap cleanup_gpg EXIT
+
+          passphrase="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          export GNUPGHOME="$gpg_home"
+          export MAVEN_GPG_PASSPHRASE="$passphrase"
+          gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
+            --quick-generate-key "Pyloros Release Dry-Run Key" default default never <<<"$passphrase"
+
+          mvn -B -ntp -P release verify -DskipTests -DskipITs
+          bash scripts/verify_release_artifacts.sh --verify-signatures
+
+          stage_dir="$RUNNER_TEMP/maven-dryrun-bundle"
+          mkdir -p "$stage_dir"
+          version="${{ steps.resolve.outputs.project_version }}"
+          cp \
+            "target/pyloros-${version}.pom" \
+            "target/pyloros-${version}.pom.asc" \
+            "target/pyloros-${version}.jar" \
+            "target/pyloros-${version}.jar.asc" \
+            "target/pyloros-${version}-sources.jar" \
+            "target/pyloros-${version}-sources.jar.asc" \
+            "target/pyloros-${version}-javadoc.jar" \
+            "target/pyloros-${version}-javadoc.jar.asc" \
+            "$stage_dir/"
+          (cd "$stage_dir" && sha256sum * > checksums.txt)
+          cat "$stage_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload dry-run verified bundle
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maven-dryrun-${{ steps.resolve.outputs.project_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/maven-dryrun-bundle
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-maven-central:
+    name: Sign and publish to Sonatype Central Portal
+    needs: build-and-verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fail closed on SNAPSHOT version or missing release secrets
+        env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          HAS_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME != '' }}
+          HAS_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD != '' }}
+          HAS_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY != '' }}
+          HAS_PHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$PROJECT_VERSION" == *-SNAPSHOT ]]; then
+            echo "::error::Refusing to publish SNAPSHOT version ($PROJECT_VERSION) to Maven Central"
+            exit 1
+          fi
+          if [[ "$HAS_USER" != true || "$HAS_PASS" != true || "$HAS_KEY" != true || "$HAS_PHRASE" != true ]]; then
+            echo "::error::Missing required maven-central environment secrets (MAVEN_CENTRAL_USERNAME, MAVEN_CENTRAL_PASSWORD, MAVEN_GPG_PRIVATE_KEY, MAVEN_GPG_PASSPHRASE)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          AUTO_PUBLISH: ${{ inputs.auto_publish }}
+        run: |
+          set -euo pipefail
+          ./run-tests.sh
+
+          gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-release.XXXXXX")"
+          settings_file="$(mktemp "${RUNNER_TEMP}/pyloros-m2-settings.XXXXXX.xml")"
+          chmod 700 "$gpg_home"
+          chmod 600 "$settings_file"
+          cleanup_secrets() {
+            GNUPGHOME="$gpg_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+            rm -rf "$gpg_home" "$settings_file"
+          }
+          trap cleanup_secrets EXIT
+
+          export GNUPGHOME="$gpg_home"
+          printf '%s\n' "$MAVEN_GPG_PRIVATE_KEY" | gpg --batch --no-tty --import >/dev/null
+
+          cat > "$settings_file" <<'EOF'
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <servers>
+              <server>
+                <id>central</id>
+                <username>${env.MAVEN_CENTRAL_USERNAME}</username>
+                <password>${env.MAVEN_CENTRAL_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+
+          mvn -B -ntp -P release verify -DskipTests -DskipITs
+          bash scripts/verify_release_artifacts.sh --verify-signatures
+
+          wait_until="validated"
+          if [[ "$AUTO_PUBLISH" == "true" ]]; then
+            wait_until="published"
+          fi
+          mvn -B -ntp -s "$settings_file" -P release deploy \
+            -DskipTests -DskipITs \
+            -Dpyloros.central.autoPublish="$AUTO_PUBLISH" \
+            -Dpyloros.central.waitUntil="$wait_until"
+
+          version="${{ needs.build-and-verify.outputs.project_version }}"
+          (
+            cd target
+            sha256sum \
+              "pyloros-${version}.pom" \
+              "pyloros-${version}.pom.asc" \
+              "pyloros-${version}.jar" \
+              "pyloros-${version}.jar.asc" \
+              "pyloros-${version}-sources.jar" \
+              "pyloros-${version}-sources.jar.asc" \
+              "pyloros-${version}-javadoc.jar" \
+              "pyloros-${version}-javadoc.jar.asc"
+          ) > "$RUNNER_TEMP/maven-release-checksums.txt"
+          cat "$RUNNER_TEMP/maven-release-checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance for published Maven artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}.pom
+            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}.jar
+            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}-sources.jar
+            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}-javadoc.jar
+
+      - name: Upload release checksums manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maven-release-checksums-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/maven-release-checksums.txt
+          if-no-files-found: error
+          retention-days: 30

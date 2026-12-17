@@ -20,16 +20,29 @@ public final class Prompt {
         this.id = id;
     }
 
+    /**
+     * Returns the reader host's DNS name verified during the TLS handshake.
+     *
+     * @return verified server DNS name
+     */
     public String serverDns() {
         return serverDns;
     }
 
-    /** Eight Crockford Base32 characters as {@code XXXX-XXXX}. */
+    /**
+     * Returns the comparison code: eight Crockford Base32 characters as {@code XXXX-XXXX}.
+     *
+     * @return formatted comparison code
+     */
     public String comparisonCode() {
         return comparisonCode;
     }
 
-    /** Time left in the attempt when the prompt was read. */
+    /**
+     * Returns the time left in the attempt when the prompt was read.
+     *
+     * @return remaining attempt duration
+     */
     public Duration remaining() {
         return remaining;
     }
