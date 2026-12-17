@@ -31,7 +31,13 @@ host=$PYLOROS_SERVER_DNS
 header="$host:$port"
 if [[ -n ${PYLOROS_TUNNEL_HOST:-} ]]; then
     [[ "$PYLOROS_TUNNEL_HOST" =~ $dns ]]
-    : "${TUNNEL_SERVICE_TOKEN_ID:?}" "${TUNNEL_SERVICE_TOKEN_SECRET:?}"
+    # A reader-only pilot can use a TCP route with Pyloros mTLS and no
+    # Cloudflare Access application. Never fall back from a partial pair.
+    if [[ ${READER_ONLY:-false} == true && -z ${TUNNEL_SERVICE_TOKEN_ID:-} && -z ${TUNNEL_SERVICE_TOKEN_SECRET:-} ]]; then
+        unset TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET
+    else
+        : "${TUNNEL_SERVICE_TOKEN_ID:?}" "${TUNNEL_SERVICE_TOKEN_SECRET:?}"
+    fi
     host=127.0.0.1
     port=18443
     "$GATE_DIR/cloudflared" access tcp --hostname "$PYLOROS_TUNNEL_HOST" \
