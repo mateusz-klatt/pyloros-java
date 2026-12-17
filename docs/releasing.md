@@ -73,9 +73,6 @@ code is single-use.
 
 3. Pyloros Tray shows the same comparison code. Compare it with the decrypted
    prompt, then present the token to the reader.
-
-   ![Pyloros Tray approval dialog with the comparison code](images/tray-approval.png)
-
 4. The run ends only after a verified PIV proof for that attempt.
 
    ![Run summary after a verified PIV approval](images/gh-run-summary.png)
