@@ -4,13 +4,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.lang.management.ManagementFactory;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -19,7 +22,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** Runs {@link FreshJvmProbe} in child JVMs, with the mock's ABI overridden where needed. */
 class FreshJvmTest {
-    private static String run(String mode, String abi) throws IOException, InterruptedException {
+    private static String run(String mode, String abi, String... extraArgs)
+            throws IOException, InterruptedException {
         Path java = Path.of(System.getProperty("java.home"), "bin",
                 TestNatives.windows() ? "java.exe" : "java");
         List<String> cmd = new ArrayList<>();
@@ -40,6 +44,7 @@ class FreshJvmTest {
                 "-Dpyloros.test.nativeDir=" + TestNatives.dir(),
                 "-cp", System.getProperty("java.class.path"),
                 FreshJvmProbe.class.getName(), mode));
+        cmd.addAll(List.of(extraArgs));
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         if (abi != null) {
@@ -82,5 +87,160 @@ class FreshJvmTest {
     @ValueSource(strings = {"0x00020000", "0x00000005"})
     void unsupportedAbiIsRejectedInJniOnLoad(String abi) throws Exception {
         assertEquals("probe ok", run("abi-reject", abi));
+    }
+
+    @Test
+    @Tag("mock")
+    void windowsRefusesSubstMappedNetworkShortAndJunctionPaths() throws Exception {
+        if (!TestNatives.windows()) {
+            return;
+        }
+        Path stage = TestNatives.dir();
+        Path lib = TestNatives.library();
+        Path bridge = TestNatives.bridge();
+        String libSha = TestNatives.sha256(lib);
+        String bridgeSha = TestNatives.sha256(bridge);
+
+        // 1. Positive control on direct local disk.
+        assertEquals("probe ok", run("win-expect-allow", null,
+                lib.toString(), libSha, bridge.toString(), bridgeSha));
+
+        // 2. subst alias (refused even when pointing at a trusted directory).
+        char substDrive = findFreeWindowsDriveLetter();
+        execWinTool(true, system32("subst.exe"), substDrive + ":", stage.toString());
+        try {
+            assertEquals("probe ok", run("win-expect-refuse", null,
+                    substDrive + ":\\pyloros.dll", libSha,
+                    substDrive + ":\\pyloros_jni.dll", bridgeSha));
+        } finally {
+            execWinTool(false, system32("subst.exe"), substDrive + ":", "/D");
+        }
+
+        // 3. Mapped network drive via administrative share (net use Z: \\localhost\<Drive>$).
+        char netDrive = findFreeWindowsDriveLetter();
+        char rootLetter = stage.getRoot().toString().charAt(0);
+        String share = "\\\\localhost\\" + rootLetter + "$";
+        Path rel = stage.getRoot().relativize(stage);
+        WinToolResult netMount = execWinTool(false, system32("net.exe"),
+                "use", netDrive + ":", share, "/persistent:no");
+        if (netMount.exitCode() == 0) {
+            try {
+                Path netDir = Path.of(netDrive + ":\\").resolve(rel);
+                assertEquals("probe ok", run("win-expect-refuse", null,
+                        netDir.resolve("pyloros.dll").toString(), libSha,
+                        netDir.resolve("pyloros_jni.dll").toString(), bridgeSha));
+            } finally {
+                execWinTool(false, system32("net.exe"), "use", netDrive + ":", "/delete", "/y");
+            }
+        }
+
+        // 4. Junctions (trusted target allowed after toRealPath; untrusted target refused;
+        //    unresolved junction passed directly to native loadCore refused with ERR_PATH).
+        Path scratch = Files.createDirectory(
+                stage.getParent().resolve(".pyloros-win-alias-" + UUID.randomUUID()));
+        TestNatives.restrictWindowsDirectory(scratch);
+        try {
+            Path untrustedTarget = Files.createDirectory(scratch.resolve("untrusted-target"));
+            Files.copy(lib, untrustedTarget.resolve("pyloros.dll"), StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(bridge, untrustedTarget.resolve("pyloros_jni.dll"), StandardCopyOption.REPLACE_EXISTING);
+            // Grant Everyone (S-1-1-0) Modify on untrustedTarget so raw DACL check refuses it.
+            execWinTool(true, system32("icacls.exe"), untrustedTarget.toString(),
+                    "/grant", "*S-1-1-0:(OI)(CI)M");
+
+            Path juncUntrusted = scratch.resolve("junc-untrusted");
+            execWinTool(true, system32("cmd.exe"), "/c", "mklink", "/J",
+                    juncUntrusted.toString(), untrustedTarget.toString());
+            assertEquals("probe ok", run("win-expect-refuse", null,
+                    juncUntrusted.resolve("pyloros.dll").toString(), libSha,
+                    juncUntrusted.resolve("pyloros_jni.dll").toString(), bridgeSha));
+
+            Path juncTrusted = scratch.resolve("junc-trusted");
+            execWinTool(true, system32("cmd.exe"), "/c", "mklink", "/J",
+                    juncTrusted.toString(), stage.toString());
+            // NativeLibraries.load resolves toRealPath() -> trusted stage -> passes.
+            assertEquals("probe ok", run("win-expect-allow", null,
+                    juncTrusted.resolve("pyloros.dll").toString(), libSha,
+                    juncTrusted.resolve("pyloros_jni.dll").toString(), bridgeSha));
+            // Passing the unresolved junction path directly to native loadCore -> refused (-4).
+            assertEquals("probe ok", run("win-native-raw-refuse", null,
+                    bridge.toString(),
+                    juncTrusted.resolve("pyloros_jni.dll").toString(),
+                    juncTrusted.resolve("pyloros.dll").toString(),
+                    libSha));
+
+            // 5. 8.3 short path passed directly to native loadCore -> refused (-4).
+            Path longDir = Files.createDirectory(
+                    scratch.resolve("pyloros-eight-dot-three-long-directory"));
+            TestNatives.restrictWindowsDirectory(longDir);
+            Files.copy(lib, longDir.resolve("pyloros.dll"), StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(bridge, longDir.resolve("pyloros_jni.dll"), StandardCopyOption.REPLACE_EXISTING);
+            WinToolResult shortQuery = execWinTool(false, system32("cmd.exe"),
+                    "/c", "for", "%I", "in", "(\"" + longDir + "\")", "do", "@echo", "%~sI");
+            String shortDir = shortQuery.output().trim();
+            if (shortQuery.exitCode() == 0 && !shortDir.isEmpty()
+                    && !shortDir.equalsIgnoreCase(longDir.toString())) {
+                assertEquals("probe ok", run("win-native-raw-refuse", null,
+                        longDir.resolve("pyloros_jni.dll").toString(),
+                        shortDir + "\\pyloros_jni.dll",
+                        shortDir + "\\pyloros.dll",
+                        libSha));
+            }
+        } finally {
+            deleteWindowsScratch(scratch);
+        }
+    }
+
+    private record WinToolResult(int exitCode, String output) {}
+
+    private static String system32(String exe) {
+        String root = System.getenv("SystemRoot");
+        if (root == null || root.isEmpty()) {
+            root = "C:\\Windows";
+        }
+        return Path.of(root, "System32", exe).toString();
+    }
+
+    private static char findFreeWindowsDriveLetter() {
+        for (char c = 'Z'; c >= 'G'; c--) {
+            if (!Files.exists(Path.of(c + ":\\"))) {
+                return c;
+            }
+        }
+        throw new IllegalStateException("no free Windows drive letter for alias test");
+    }
+
+    private static WinToolResult execWinTool(boolean requireZero, String... cmd)
+            throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        byte[] bytes = p.getInputStream().readAllBytes();
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "command timed out: " + cmd[0]);
+        String out = new String(bytes, StandardCharsets.UTF_8).trim();
+        if (requireZero) {
+            assertEquals(0, p.exitValue(), cmd[0] + " failed: " + out);
+        }
+        return new WinToolResult(p.exitValue(), out);
+    }
+
+    private static void deleteWindowsScratch(Path scratch) {
+        // Remove junctions before walking contents so targets are never traversed through links.
+        for (String linkName : List.of("junc-untrusted", "junc-trusted")) {
+            Path link = scratch.resolve(linkName);
+            try {
+                Files.deleteIfExists(link);
+            } catch (IOException ignored) {
+                // Best-effort cleanup.
+            }
+        }
+        try (var walk = Files.walk(scratch)) {
+            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup if a failed child JVM briefly lingers.
+                }
+            }
+        } catch (IOException ignored) {
+            // Best-effort cleanup.
+        }
     }
 }

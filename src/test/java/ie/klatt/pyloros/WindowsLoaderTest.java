@@ -96,6 +96,7 @@ class WindowsLoaderTest {
         assertFalse(NativeLibraries.isWindowsDriveAbsolutePath("{:\\pyloros.dll"));
         assertFalse(NativeLibraries.isWindowsDriveAbsolutePath("/etc/pyloros.so"));
         assertFalse(NativeLibraries.isWindowsDriveAbsolutePath("pyloros.dll"));
+        assertFalse(NativeLibraries.isWindowsDriveAbsolutePath("C:\\pyloros\\pyloros.dll:ads"));
 
         assertEquals("C:\\", NativeLibraries.windowsParent("C:\\pyloros.dll"));
         assertEquals("C:\\Program Files\\Pyloros",
@@ -472,8 +473,8 @@ class WindowsLoaderTest {
         String coreSha = sha256(coreBytes);
         String bridgeSha = sha256(bridgeBytes);
 
-        for (int failCode : new int[] { NativeLibraries.WIN_ERR_ACL, -9, NativeLibraries.WIN_ERR_LOAD,
-                NativeLibraries.WIN_ERR_SYMBOL, NativeLibraries.WIN_ERR_ABI }) {
+        for (int failCode : new int[] { NativeLibraries.WIN_ERR_PATH, NativeLibraries.WIN_ERR_ACL, -9,
+                NativeLibraries.WIN_ERR_LOAD, NativeLibraries.WIN_ERR_SYMBOL, NativeLibraries.WIN_ERR_ABI }) {
             AtomicInteger loadCoreCalls = new AtomicInteger();
             NativeLibraries.Ops ops = new NativeLibraries.Ops() {
                 @Override
@@ -519,6 +520,9 @@ class WindowsLoaderTest {
             try {
                 Throwable thrown = assertThrows(expectedType,
                         () -> loader.load(libPath, coreSha, bridgePath, bridgeSha));
+                if (failCode == NativeLibraries.WIN_ERR_PATH) {
+                    assertTrue(thrown.getMessage().contains("local disk"), thrown.getMessage());
+                }
                 if (failCode == NativeLibraries.WIN_ERR_ACL) {
                     assertTrue(thrown.getMessage().contains("parent chain"), thrown.getMessage());
                 }

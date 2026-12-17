@@ -39,8 +39,20 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
   others; each file is a regular file with the expected SHA-256. A shared temporary
   directory such as `/tmp` (mode 1777) is refused by design: install both libraries in
   a directory of their own, for example one created with mode 0700 or 0755 under the
-  application's install root. **Windows ACL checks are not implemented yet**: protect
-  the directory with ACLs. A repeated call must give the same paths and digests.
+  application's install root. On Windows, **both `pyloros.dll` and `pyloros_jni.dll`
+  must reside in one protected directory on a directly mounted local disk** (never on a
+  UNC share, mapped network drive, `subst` alias, or untrusted junction/reparse path);
+  both files, the directory, and every ancestor directory up to the volume root must be
+  owned by the current user, `SYSTEM`, `Administrators`, or `TrustedInstaller`, with no
+  write, add-file, delete, delete-child, `WRITE_DAC`, or `WRITE_OWNER` rights granted to
+  other SIDs. Note the Windows boundary: Java rejects UNC/device prefixes and verifies
+  both SHA-256 digests from no-share handles before loading anything, whereas raw DACLs
+  and local-disk handle checks (`GetDriveTypeW`, `QueryDosDeviceW`,
+  `FileRemoteProtocolInfo`, `GetFinalPathNameByHandleW`) run natively inside the bridge
+  immediately after `System.load(bridge)` and before `pyloros.dll` is loaded — so
+  refusal of a mapped network drive (`Z:\`) or `subst` alias happens only after the
+  bridge image is mapped, permanently refusing further loads in that JVM. A repeated
+  call must give the same paths and digests.
 * `VERIFIED` is reported only after this binding saw its own display ACK succeed.
 * `PromptHandler.display` must return only after the prompt is on screen; throw on failure.
 * A proof that arrived before the display ACK is `EARLY_RESPONSE` unless

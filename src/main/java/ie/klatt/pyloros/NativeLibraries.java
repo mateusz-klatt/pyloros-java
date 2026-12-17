@@ -28,17 +28,24 @@ import java.util.Set;
  * finds it through its rpath ({@code $ORIGIN} / {@code @loader_path}) and
  * checks the ABI in {@code JNI_OnLoad}.
  *
- * <p>On Windows, the bridge imports only Windows system DLLs (never
+ * <p>On Windows, both DLLs must reside in one protected directory on a directly
+ * mounted local disk. The bridge imports only Windows system DLLs (never
  * {@code pyloros.dll}). Java rejects UNC and device prefixes before and after
  * {@link Path#toRealPath}, opens both DLLs without write/delete sharing, checks
  * both SHA-256 digests before loading anything, holds both handles across
  * {@code System.load(bridge)} and {@code NativeApi.loadCore}, and keeps the
  * bridge handle open for the lifetime of the JVM. {@code loadCore} independently
- * verifies raw DACLs, directory chain, core SHA-256, module identity, and ABI.
- * Any failure after the bridge is loaded refuses permanently in that JVM.
+ * verifies direct local-disk mounting ({@code GetDriveTypeW}, {@code QueryDosDeviceW},
+ * {@code FileRemoteProtocolInfo}, {@code GetFinalPathNameByHandleW}), raw DACLs,
+ * directory chain, core SHA-256, module identity, and ABI. Because mapped network
+ * drives ({@code Z:\}) and {@code subst} aliases are detected natively inside
+ * {@code loadCore} after {@code System.load(bridge)}, applications must never
+ * place either DLL on a network or {@code subst} drive. Any failure after the
+ * bridge is loaded refuses permanently in that JVM.
  */
 public final class NativeLibraries {
     static final int WIN_OK = 0;
+    static final int WIN_ERR_PATH = -4;
     static final int WIN_ERR_ACL = -6;
     static final int WIN_ERR_LOAD = -8;
     static final int WIN_ERR_SYMBOL = -10;
@@ -266,12 +273,17 @@ public final class NativeLibraries {
                 if (rc == WIN_ERR_LOAD || rc == WIN_ERR_SYMBOL) {
                     throw new UnsatisfiedLinkError("failed to load or bind pyloros.dll (rc=" + rc + ")");
                 }
+                if (rc == WIN_ERR_PATH) {
+                    throw new SecurityException(
+                            "Windows library path must reside on a directly mounted local disk without "
+                            + "subst aliases, mapped network drives, 8.3 short names, or reparse points (rc=-4)");
+                }
                 if (rc == WIN_ERR_ACL) {
                     throw new SecurityException(
                             "Windows library or ancestor directory ACL/owner is untrusted (rc=-6); "
                             + "install both DLLs in a directory whose entire parent chain to the drive root "
-                            + "grants write/modify/delete/DAC rights only to the current user, SYSTEM, "
-                            + "Administrators, or TrustedInstaller");
+                            + "grants write/add-file/delete/delete-child/DAC/owner rights only to the "
+                            + "current user, SYSTEM, Administrators, or TrustedInstaller");
                 }
                 if (rc != WIN_OK) {
                     throw new SecurityException("Windows native library verification failed (rc=" + rc + ")");
@@ -314,7 +326,7 @@ public final class NativeLibraries {
         }
         char drive = raw.charAt(0);
         boolean letter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
-        return letter && raw.charAt(1) == ':' && isSeparator(raw.charAt(2));
+        return letter && raw.charAt(1) == ':' && isSeparator(raw.charAt(2)) && raw.indexOf(':', 2) < 0;
     }
 
     static void rejectWindowsUncOrDevicePath(String raw) {

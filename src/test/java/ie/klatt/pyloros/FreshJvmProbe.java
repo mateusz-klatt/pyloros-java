@@ -5,6 +5,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
+import java.util.HexFormat;
 
 /**
  * Checks that need a JVM in which Pyloros was never loaded. Started as a
@@ -52,6 +53,39 @@ public final class FreshJvmProbe {
             }
             case "loader-checks" -> {
                 loaderChecks(lib, bridge);
+                System.out.println("probe ok");
+            }
+            case "win-expect-refuse" -> {
+                Path candLib = Path.of(args[1]);
+                String libSha = args[2];
+                Path candBridge = Path.of(args[3]);
+                String bridgeSha = args[4];
+                expect(SecurityException.class, "Windows path alias refusal: " + candLib,
+                        () -> NativeLibraries.load(candLib, libSha, candBridge, bridgeSha));
+                expect(IllegalStateException.class, "open after refused Windows path",
+                        () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
+            case "win-expect-allow" -> {
+                Path candLib = Path.of(args[1]);
+                String libSha = args[2];
+                Path candBridge = Path.of(args[3]);
+                String bridgeSha = args[4];
+                NativeLibraries.load(candLib, libSha, candBridge, bridgeSha);
+                RemoteClient.open(mockConfig).close();
+                System.out.println("probe ok");
+            }
+            case "win-native-raw-refuse" -> {
+                System.load(args[1]);
+                byte[] coreSha = HexFormat.of().parseHex(args[4]);
+                int rc = NativeApi.loadCore(args[2], args[3], coreSha);
+                if (rc != -4 && rc != -5) {
+                    fail("expected PYLOROS_WIN_ERR_PATH (-4) or OPEN (-5), got " + rc);
+                }
+                int retryRc = NativeApi.loadCore(args[2], args[3], coreSha);
+                if (retryRc != -2) {
+                    fail("expected PYLOROS_WIN_ERR_POISONED (-2) on retry, got " + retryRc);
+                }
                 System.out.println("probe ok");
             }
             default -> fail("unknown probe");

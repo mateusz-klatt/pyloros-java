@@ -16,9 +16,14 @@
  *      FILE_ADD_FILE | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER
  *  - Ancestor directory mask (up to volume root):
  *      DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER
- *  - pyloros.dll is opened with FILE_SHARE_READ only, verified (ACL + directory chain
- *    + SHA-256 via Windows CNG BCrypt) from that handle, confirmed not already loaded at
- *    that path via GetModuleHandleW before LoadLibraryExW with
+ *  - Both DLLs must reside on a directly mounted local disk: GetDriveTypeW + first
+ *    QueryDosDeviceW mapping (\Device\<volume> without subpath or \??\ subst alias),
+ *    FileRemoteProtocolInfo refusal, and GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED |
+ *    VOLUME_NAME_DOS) ordinal match on the bridge handle, core handle, and every ancestor
+ *    directory handle up to the volume root, enforced before ACL, digest, and LoadLibraryExW.
+ *  - pyloros.dll is opened with FILE_SHARE_READ only, verified (local final path + ACL +
+ *    directory chain + SHA-256 via Windows CNG BCrypt) from that handle, confirmed not
+ *    already loaded at that path via GetModuleHandleW before LoadLibraryExW with
  *    LOAD_LIBRARY_SEARCH_SYSTEM32, checked by FileIdInfo, bound via GetProcAddress from
  *    that exact HMODULE, ABI-checked, and its file handle is kept open for module life.
  *  - Any failure after the bridge is loaded permanently poisons this bridge instance.
@@ -188,7 +193,118 @@ static int is_windows_drive_absolute_path_w(const wchar_t *path, size_t len)
         return 0;
     int upper = (path[0] >= L'A' && path[0] <= L'Z');
     int lower = (path[0] >= L'a' && path[0] <= L'z');
-    return (upper || lower) && path[1] == L':' && is_sep(path[2]);
+    if (!(upper || lower) || path[1] != L':' || !is_sep(path[2]))
+        return 0;
+    /* Reject NTFS alternate data streams or any secondary colon after X: */
+    for (size_t i = 2u; i < len; ++i) {
+        if (path[i] == L':')
+            return 0;
+    }
+    return 1;
+}
+
+/* Matches .NET WindowsNativeLibrary.VerifyDriveRoot + IsDirectLocalDrive:
+ * requires a local drive type and a first QueryDosDeviceW mapping of the form
+ * "\Device\<VolumeName>" with no nested path separators (refusing subst "\??\...",
+ * network redirectors "\Device\LanmanRedirector\...", and subdirectory aliases). */
+static int verify_direct_local_drive_root(const wchar_t *norm_path)
+{
+    if (norm_path == NULL || !is_windows_drive_absolute_path_w(norm_path, wcslen(norm_path)))
+        return 0;
+
+    wchar_t root[4];
+    root[0] = norm_path[0];
+    root[1] = L':';
+    root[2] = L'\\';
+    root[3] = L'\0';
+
+    UINT dt = GetDriveTypeW(root);
+    if (dt != DRIVE_FIXED && dt != DRIVE_REMOVABLE && dt != DRIVE_RAMDISK && dt != DRIVE_CDROM)
+        return 0;
+
+    wchar_t drive[3];
+    drive[0] = norm_path[0];
+    drive[1] = L':';
+    drive[2] = L'\0';
+
+    wchar_t targets[1024];
+    SetLastError(ERROR_SUCCESS);
+    DWORD got = QueryDosDeviceW(drive, targets, 1024u);
+    if (got == 0u || got > 1024u)
+        return 0;
+
+    size_t first_len = 0u;
+    while (first_len < (size_t)got && targets[first_len] != L'\0')
+        ++first_len;
+    if (first_len >= (size_t)got)
+        return 0;
+
+    static const wchar_t k_device_prefix[] = L"\\Device\\";
+    const size_t prefix_len = 8u;
+    if (first_len <= prefix_len)
+        return 0;
+    if (CompareStringOrdinal(targets, (int)prefix_len,
+                             k_device_prefix, (int)prefix_len, TRUE) != CSTR_EQUAL)
+        return 0;
+
+    for (size_t i = prefix_len; i < first_len; ++i) {
+        if (targets[i] == L'\\' || targets[i] == L'/')
+            return 0;
+    }
+    return 1;
+}
+
+/* Verifies from the open handle that:
+ *  1) FileRemoteProtocolInfo does not succeed (second layer against remote/SMB handles);
+ *  2) GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) starts with "\\?\",
+ *     strips to a drive-absolute path (not "\\?\UNC\..." or "\\?\Volume{...}"), and
+ *     ordinally matches expected_norm_path case-insensitively (refusing subst, mapped
+ *     network drives, 8.3 short names, junctions/symlinks, and volume mount points). */
+static int verify_handle_local_final_path(HANDLE handle, const wchar_t *expected_norm_path)
+{
+    if (handle == INVALID_HANDLE_VALUE || expected_norm_path == NULL)
+        return 0;
+
+    FILE_REMOTE_PROTOCOL_INFO rpi;
+    memset(&rpi, 0, sizeof rpi);
+    if (GetFileInformationByHandleEx(handle, FileRemoteProtocolInfo, &rpi, (DWORD)sizeof rpi) != 0)
+        return 0;
+
+    DWORD cap = 512u;
+    wchar_t *buf = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
+    if (buf == NULL)
+        return 0;
+
+    DWORD got = GetFinalPathNameByHandleW(handle, buf, cap,
+                                          FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (got >= cap) {
+        free(buf);
+        if (got == 0u || got > PYLOROS_MAX_WIN_PATH_CHARS)
+            return 0;
+        cap = got + 1u;
+        buf = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
+        if (buf == NULL)
+            return 0;
+        got = GetFinalPathNameByHandleW(handle, buf, cap,
+                                        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    }
+    if (got <= 4u || got >= cap) {
+        free(buf);
+        return 0;
+    }
+    buf[got] = L'\0';
+
+    int ok = 0;
+    if (buf[0] == L'\\' && buf[1] == L'\\' && buf[2] == L'?' && buf[3] == L'\\') {
+        const wchar_t *stripped = buf + 4;
+        size_t stripped_len = (size_t)(got - 4u);
+        if (is_windows_drive_absolute_path_w(stripped, stripped_len) &&
+            CompareStringOrdinal(stripped, -1, expected_norm_path, -1, TRUE) == CSTR_EQUAL) {
+            ok = 1;
+        }
+    }
+    free(buf);
+    return ok;
 }
 
 static int check_handle_acl(HANDLE handle, DWORD forbidden_mask, const trusted_sids *sids)
@@ -351,6 +467,9 @@ static int check_same_parent_directory(const wchar_t *bridge_path, const wchar_t
         goto cleanup;
     if (!check_real_directory_handle(h_bridge) || !check_real_directory_handle(h_core))
         goto cleanup;
+    if (!verify_handle_local_final_path(h_bridge, bridge_dir) ||
+        !verify_handle_local_final_path(h_core, core_dir))
+        goto cleanup;
 
     FILE_ID_INFO id_bridge;
     FILE_ID_INFO id_core;
@@ -368,11 +487,13 @@ cleanup:
     return ok;
 }
 
-static int check_directory_chain(const wchar_t *file_path, const trusted_sids *sids)
+static int check_directory_chain(const wchar_t *file_path, const trusted_sids *sids, int *out_err)
 {
     wchar_t *cur = extract_parent_dir(file_path);
-    if (cur == NULL)
+    if (cur == NULL) {
+        *out_err = PYLOROS_WIN_ERR_PATH;
         return 0;
+    }
 
     int ok = 0;
     int is_lib_dir = 1;
@@ -381,15 +502,24 @@ static int check_directory_chain(const wchar_t *file_path, const trusted_sids *s
                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                    NULL, OPEN_EXISTING,
                                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        if (h_dir == INVALID_HANDLE_VALUE)
+        if (h_dir == INVALID_HANDLE_VALUE) {
+            *out_err = PYLOROS_WIN_ERR_PATH;
             goto cleanup;
-        int dir_ok = check_real_directory_handle(h_dir) &&
-                     check_handle_acl(h_dir,
+        }
+        if (!check_real_directory_handle(h_dir) ||
+            !verify_handle_local_final_path(h_dir, cur)) {
+            (void)CloseHandle(h_dir);
+            *out_err = PYLOROS_WIN_ERR_PATH;
+            goto cleanup;
+        }
+        int acl_ok = check_handle_acl(h_dir,
                                       is_lib_dir ? FORBIDDEN_LIB_DIR_MASK : FORBIDDEN_PARENT_DIR_MASK,
                                       sids);
         (void)CloseHandle(h_dir);
-        if (!dir_ok)
+        if (!acl_ok) {
+            *out_err = PYLOROS_WIN_ERR_ACL;
             goto cleanup;
+        }
 
         size_t len = wcslen(cur);
         if (len == 3u && cur[1] == L':' && cur[2] == L'\\') {
@@ -587,6 +717,8 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
     norm_bridge = dup_backslash_path(bridge_path);
     norm_core = dup_backslash_path(core_path);
     if (norm_bridge == NULL || norm_core == NULL ||
+        !verify_direct_local_drive_root(norm_bridge) ||
+        !verify_direct_local_drive_root(norm_core) ||
         !check_same_parent_directory(norm_bridge, norm_core)) {
         rc = PYLOROS_WIN_ERR_PATH;
         goto poison;
@@ -613,6 +745,10 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
         rc = PYLOROS_WIN_ERR_OPEN;
         goto poison;
     }
+    if (!verify_handle_local_final_path(h_bridge, norm_bridge)) {
+        rc = PYLOROS_WIN_ERR_PATH;
+        goto poison;
+    }
     if (!verify_module_matches_handle(self_mod, h_bridge)) {
         rc = PYLOROS_WIN_ERR_IDENTITY;
         goto poison;
@@ -629,6 +765,10 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
         rc = PYLOROS_WIN_ERR_OPEN;
         goto poison;
     }
+    if (!verify_handle_local_final_path(h_core, norm_core)) {
+        rc = PYLOROS_WIN_ERR_PATH;
+        goto poison;
+    }
 
     /* Ensure bridge and core are distinct files. */
     {
@@ -643,10 +783,16 @@ int pyloros_win_load_core(const wchar_t *bridge_path,
     }
 
     /* 3. Prevention before load: raw DACL of pyloros.dll + shared directory chain up to root. */
-    if (!check_handle_acl(h_core, FORBIDDEN_FILE_MASK, &sids) ||
-        !check_directory_chain(norm_core, &sids)) {
+    if (!check_handle_acl(h_core, FORBIDDEN_FILE_MASK, &sids)) {
         rc = PYLOROS_WIN_ERR_ACL;
         goto poison;
+    }
+    {
+        int chain_err = PYLOROS_WIN_ERR_ACL;
+        if (!check_directory_chain(norm_core, &sids, &chain_err)) {
+            rc = chain_err;
+            goto poison;
+        }
     }
 
     /* 4. Independent SHA-256 directly from the held h_core handle. */

@@ -290,6 +290,7 @@ class RealLibraryTest {
         private volatile CountDownLatch done = new CountDownLatch(0);
         private volatile Map<String, String> headers = Map.of();
         private volatile Throwable failure;
+        private volatile boolean awaitingCancelClose;
 
         Stub(SSLContext ctx) throws IOException {
             server = (SSLServerSocket) ctx.getServerSocketFactory()
@@ -309,6 +310,7 @@ class RealLibraryTest {
             reply = r;
             shown = displayed;
             failure = null;
+            awaitingCancelClose = false;
             done = new CountDownLatch(1);
         }
 
@@ -329,7 +331,7 @@ class RealLibraryTest {
                     s.setSoTimeout(15_000);
                     handle(s.getInputStream(), s.getOutputStream());
                 } catch (IOException e) {
-                    if (!server.isClosed()) {
+                    if (!server.isClosed() && !awaitingCancelClose) {
                         failure = e;
                     }
                 } catch (Exception e) {
@@ -366,7 +368,16 @@ class RealLibraryTest {
             }
             if (r.hold()) {
                 // Wait for the client to give up and close; it cancels after the display.
-                in.read();
+                // On Windows Winsock, cancelling an active TLS socket can send TCP RST
+                // (WSAECONNRESET) during read or SSLSocket.close().
+                awaitingCancelClose = true;
+                try {
+                    while (in.read() >= 0) {
+                        // Drain until EOF or reset.
+                    }
+                } catch (IOException expectedOnCancel) {
+                    // Expected when the cancelled client resets the loopback socket.
+                }
                 return;
             }
             out.write(r.status() == 200 ? ok(sign(r.signer(), challenge))
