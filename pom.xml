@@ -24,7 +24,16 @@
   <scm>
     <url>https://github.com/mateusz-klatt/pyloros-java</url>
     <connection>scm:git:https://github.com/mateusz-klatt/pyloros-java.git</connection>
+    <developerConnection>scm:git:https://github.com/mateusz-klatt/pyloros-java.git</developerConnection>
   </scm>
+
+  <developers>
+    <developer>
+      <id>mateusz-klatt</id>
+      <name>Mateusz Klatt</name>
+      <url>https://github.com/mateusz-klatt</url>
+    </developer>
+  </developers>
 
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
@@ -48,6 +57,10 @@
     <sonar.qualitygate.wait>true</sonar.qualitygate.wait>
     <sonar.qualitygate.timeout>300</sonar.qualitygate.timeout>
     <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+    <!-- Release signing and Sonatype Central Portal publishing defaults (active only under -P release). -->
+    <gpg.skip>false</gpg.skip>
+    <pyloros.central.autoPublish>false</pyloros.central.autoPublish>
+    <pyloros.central.waitUntil>validated</pyloros.central.waitUntil>
   </properties>
 
   <dependencies>
@@ -61,12 +74,13 @@
 
   <build>
     <resources>
-      <!-- Apache-2.0 section 4: ship the licence text and the NOTICE inside the jar. -->
+      <!-- Apache-2.0 section 4: ship the licence text, NOTICE, and optional third-party notices inside the jar. -->
       <resource>
         <directory>${project.basedir}</directory>
         <includes>
           <include>LICENSE</include>
           <include>NOTICE</include>
+          <include>THIRD_PARTY_NOTICES.md</include>
         </includes>
         <targetPath>META-INF</targetPath>
       </resource>
@@ -218,6 +232,134 @@
         <!-- The coverage floors are measured on the test double. -->
         <jacoco.skip>true</jacoco.skip>
       </properties>
+    </profile>
+    <profile>
+      <!-- Release packaging, strict Javadoc, GPG signing, and Sonatype Central Portal deployment.
+           Never activated during default mvn verify; pass -P release explicitly. -->
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.11.2</version>
+            <configuration>
+              <source>17</source>
+              <release>17</release>
+              <doclint>all</doclint>
+              <failOnError>true</failOnError>
+              <failOnWarnings>true</failOnWarnings>
+              <reportOutputDirectory>${project.build.directory}</reportOutputDirectory>
+              <destDir>apidocs</destDir>
+            </configuration>
+            <executions>
+              <execution>
+                <id>generate-javadoc</id>
+                <phase>prepare-package</phase>
+                <goals>
+                  <goal>javadoc-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions>
+              <execution>
+                <id>copy-javadoc-legal-notices</id>
+                <phase>prepare-package</phase>
+                <goals>
+                  <goal>copy-resources</goal>
+                </goals>
+                <configuration>
+                  <outputDirectory>${project.build.directory}/apidocs/META-INF</outputDirectory>
+                  <resources>
+                    <resource>
+                      <directory>${project.basedir}</directory>
+                      <includes>
+                        <include>LICENSE</include>
+                        <include>NOTICE</include>
+                        <include>THIRD_PARTY_NOTICES.md</include>
+                      </includes>
+                    </resource>
+                  </resources>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-jar-plugin</artifactId>
+            <version>3.5.1</version>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>javadoc</classifier>
+                  <classesDirectory>${project.build.directory}/apidocs</classesDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.7</version>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+                <configuration>
+                  <skip>${gpg.skip}</skip>
+                  <useAgent>false</useAgent>
+                  <terminatePassphrase>true</terminatePassphrase>
+                  <gpgArguments>
+                    <arg>--batch</arg>
+                    <arg>--yes</arg>
+                    <arg>--no-tty</arg>
+                    <arg>--pinentry-mode</arg>
+                    <arg>loopback</arg>
+                  </gpgArguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>${pyloros.central.autoPublish}</autoPublish>
+              <waitUntil>${pyloros.central.waitUntil}</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
     </profile>
   </profiles>
 </project>

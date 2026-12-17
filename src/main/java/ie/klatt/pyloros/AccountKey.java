@@ -8,6 +8,12 @@ public final class AccountKey {
     private final Profile profile;
     private final byte[] publicKeyPem;
 
+    /**
+     * Creates a trusted account public key entry.
+     *
+     * @param profile      token profile associated with the key
+     * @param publicKeyPem PEM-encoded public key bytes (1..16384 bytes; defensively copied)
+     */
     public AccountKey(Profile profile, byte[] publicKeyPem) {
         this.profile = Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(publicKeyPem, "publicKeyPem");
@@ -17,6 +23,11 @@ public final class AccountKey {
         this.publicKeyPem = publicKeyPem.clone();
     }
 
+    /**
+     * Returns the token profile associated with this key.
+     *
+     * @return the token profile
+     */
     public Profile profile() {
         return profile;
     }

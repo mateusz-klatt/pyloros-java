@@ -33,27 +33,48 @@ public final class AuthenticationResult {
         return new AuthenticationResult(Outcome.VERIFIED, keyIndex, profile, early);
     }
 
+    /**
+     * Returns the terminal outcome of the attempt.
+     *
+     * @return the attempt outcome
+     */
     public Outcome outcome() {
         return outcome;
     }
 
+    /**
+     * Returns whether the possession factor was verified.
+     *
+     * @return {@code true} if {@link #outcome()} is {@link Outcome#VERIFIED}
+     */
     public boolean isVerified() {
         return outcome == Outcome.VERIFIED;
     }
 
-    /** Zero-based index into the keys passed to the request, for VERIFIED only. */
+    /**
+     * Returns the zero-based index into the keys passed to the request, for {@link Outcome#VERIFIED} only.
+     *
+     * @return matching key index when verified, or empty otherwise
+     */
     public OptionalInt keyIndex() {
         return isVerified() ? OptionalInt.of(keyIndex) : OptionalInt.empty();
     }
 
+    /**
+     * Returns the token profile that produced the verified proof.
+     *
+     * @return matching token profile when verified, or empty otherwise
+     */
     public Optional<Profile> profile() {
         return Optional.ofNullable(profile);
     }
 
     /**
-     * True when a verified proof had arrived before the display ACK. Only
+     * Returns whether a verified proof had arrived before the display ACK. Only
      * reachable with {@link AuthenticationRequest.Builder#allowResponseBeforeAck}.
      * A local observation about processing order, never proof of user intent.
+     *
+     * @return {@code true} if the verified proof arrived prior to display acknowledgement
      */
     public boolean responseBeforeAck() {
         return responseBeforeAck;

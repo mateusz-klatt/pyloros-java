@@ -93,10 +93,19 @@ real build before relying on it.
 ## CI
 
 `.github/workflows/ci.yml` runs `run-tests.sh` and `run-sanitizers.sh` on Linux and macOS,
-then submits the Java JaCoCo report, the JNI compilation database and the Linux
-gcovr report (`build/native-coverage.xml`) to SonarQube Cloud
-(`mateusz-klatt_pyloros-java`). CI requires zero findings and zero open hotspots.
-The Sonar job needs `SONAR_TOKEN` and a same-repository revision.
+verifies the `release` Maven profile packaging (`-sources.jar`, strict `-Xdoclint:all`
+`-javadoc.jar`, and ephemeral GPG signature verification), and submits the Java JaCoCo
+report, the JNI compilation database and the Linux gcovr report (`build/native-coverage.xml`)
+to SonarQube Cloud (`mateusz-klatt_pyloros-java`). CI requires zero findings and zero open
+hotspots. The Sonar job needs `SONAR_TOKEN` and a same-repository revision.
+
+## Releasing
+
+Signed Maven Central publishing is configured behind the opt-in `-P release` Maven profile
+and the manual `.github/workflows/release.yml` workflow (`environment: maven-central`,
+default `dry_run=true`). See [docs/releasing.md](docs/releasing.md) for the owner setup
+steps (Central Portal DNS verification for `ie.klatt`, GPG keyserver upload, and the four
+required environment secrets).
 
 ## Licence
 

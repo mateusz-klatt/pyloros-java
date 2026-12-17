@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+verify_signatures=0
+for arg in "$@"; do
+  case "$arg" in
+    --verify-signatures)
+      verify_signatures=1
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo_root"
+
+python3 - "$repo_root" "$verify_signatures" <<'PY'
+import pathlib
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+
+repo = pathlib.Path(sys.argv[1])
+verify_sigs = sys.argv[2] == "1"
+
+pom_root = ET.parse(repo / "pom.xml").getroot()
+ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+artifact_id = pom_root.findtext("m:artifactId", namespaces=ns)
+version = pom_root.findtext("m:version", namespaces=ns)
+if not artifact_id or not version:
+    raise SystemExit("Failed to read artifactId/version from pom.xml")
+
+target = repo / "target"
+base = f"{artifact_id}-{version}"
+jars = [
+    target / f"{base}.jar",
+    target / f"{base}-sources.jar",
+    target / f"{base}-javadoc.jar",
+]
+
+required_notices = {
+    "META-INF/LICENSE": (repo / "LICENSE").read_bytes(),
+    "META-INF/NOTICE": (repo / "NOTICE").read_bytes(),
+}
+third_party = repo / "THIRD_PARTY_NOTICES.md"
+if third_party.is_file():
+    required_notices["META-INF/THIRD_PARTY_NOTICES.md"] = third_party.read_bytes()
+
+for jar_path in jars:
+    if not jar_path.is_file() or jar_path.stat().st_size == 0:
+        raise SystemExit(f"Missing or empty release JAR: {jar_path}")
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        names = zf.namelist()
+        if not names:
+            raise SystemExit(f"Release JAR has no entries: {jar_path}")
+        for entry in names:
+            if entry.startswith("/") or ".." in pathlib.PurePosixPath(entry).parts:
+                raise SystemExit(f"Unsafe path entry {entry!r} in {jar_path.name}")
+            if (
+                entry.startswith("ie/klatt/pyloros/example/")
+                or "Demo" in entry
+                or "Simulation" in entry
+            ):
+                raise SystemExit(f"Example/simulation entry leaked into {jar_path.name}: {entry}")
+        for notice_member, expected_bytes in required_notices.items():
+            if notice_member not in names:
+                raise SystemExit(f"{notice_member} missing from {jar_path.name}")
+            if zf.read(notice_member) != expected_bytes:
+                raise SystemExit(f"{notice_member} differs from repo file in {jar_path.name}")
+    print(f"Verified JAR contents: {jar_path.name}")
+
+if verify_sigs:
+    signed_files = [target / f"{base}.pom", *jars]
+    for artifact in signed_files:
+        sig = pathlib.Path(f"{artifact}.asc")
+        if not artifact.is_file() or artifact.stat().st_size == 0:
+            raise SystemExit(f"Missing or empty signed artifact: {artifact}")
+        if not sig.is_file() or sig.stat().st_size == 0:
+            raise SystemExit(f"Missing or empty detached GPG signature: {sig}")
+        subprocess.run(
+            ["gpg", "--batch", "--no-tty", "--verify", str(sig), str(artifact)],
+            check=True,
+        )
+        print(f"Verified GPG signature: {sig.name}")
+PY
