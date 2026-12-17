@@ -4,7 +4,12 @@ set -euo pipefail
 umask 077
 : "${GATE_DIR:?}" "${LIB_SHA:?}" "${JNI_SHA:?}" "${PYLOROS_SERVER_DNS:?}"
 : "${PYLOROS_CA_CERT_PEM:?}" "${PYLOROS_CLIENT_CERT_PEM:?}" "${PYLOROS_CLIENT_KEY_PEM:?}"
-: "${PYLOROS_PIV_PUBLIC_KEY_PEM:?}" "${PYLOROS_PROMPT_RECIPIENT:?}"
+: "${PYLOROS_PROMPT_RECIPIENT:?}"
+case ${TOKEN_PROFILE:?} in
+    piv-p256) token_key=${PYLOROS_PIV_PUBLIC_KEY_PEM:?} ;;
+    mastercard-cda) token_key=${PYLOROS_MASTERCARD_PUBLIC_KEY_PEM:?} ;;
+    *) exit 1 ;;
+esac
 
 dns='^[a-zA-Z0-9][a-zA-Z0-9.-]{0,251}[a-zA-Z0-9]$'
 [[ "$PYLOROS_SERVER_DNS" =~ $dns ]]
@@ -24,8 +29,9 @@ trap cleanup EXIT
 printf '%s\n' "$PYLOROS_CA_CERT_PEM" > "$work/ca.pem"
 printf '%s\n' "$PYLOROS_CLIENT_CERT_PEM" > "$work/client.pem"
 printf '%s\n' "$PYLOROS_CLIENT_KEY_PEM" > "$work/client.key"
-printf '%s\n' "$PYLOROS_PIV_PUBLIC_KEY_PEM" > "$work/piv.pem"
-unset PYLOROS_CA_CERT_PEM PYLOROS_CLIENT_CERT_PEM PYLOROS_CLIENT_KEY_PEM PYLOROS_PIV_PUBLIC_KEY_PEM
+printf '%s\n' "$token_key" > "$work/token.pem"
+unset token_key PYLOROS_CA_CERT_PEM PYLOROS_CLIENT_CERT_PEM PYLOROS_CLIENT_KEY_PEM \
+    PYLOROS_PIV_PUBLIC_KEY_PEM PYLOROS_MASTERCARD_PUBLIC_KEY_PEM
 
 host=$PYLOROS_SERVER_DNS
 header="$host:$port"
@@ -64,7 +70,7 @@ client_key = $work/client.key
 timeout_ms = 60000
 EOF
 
-echo 'Decrypt the prompt locally and compare with Pyloros Tray before presenting the PIV token.'
+echo "Decrypt the prompt locally and compare with Pyloros Tray before presenting the $TOKEN_PROFILE token."
 timeout 75s java -Djava.io.tmpdir="$work" -cp "$GATE_DIR/sdk.jar:$GATE_DIR/classes" \
     ie.klatt.pyloros.example.ReleaseApproval "$GATE_DIR" "$LIB_SHA" "$JNI_SHA" \
-    "$work/remote.conf" "$work/piv.pem"
+    "$work/remote.conf" "$work/token.pem"

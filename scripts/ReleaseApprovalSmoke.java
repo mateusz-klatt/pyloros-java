@@ -38,6 +38,7 @@ public final class ReleaseApprovalSmoke {
             temporary = sim.configPath().getParent();
             if (success) {
                 // Run both negative checks before this JVM has loaded either library.
+                rejectProfileMismatch(dir, libSha, jniSha, sim);
                 rejectDigest(dir, BAD_DIGEST, jniSha, sim);
                 rejectDigest(dir, libSha, BAD_DIGEST, sim);
                 System.out.println("PASS native and JNI digest mismatch refused");
@@ -60,7 +61,7 @@ public final class ReleaseApprovalSmoke {
             boolean approved;
             try {
                 approved = ReleaseApproval.approve(dir, libSha, jniSha, sim.configPath(),
-                        sim.enrolledKeys(), afterDisplay);
+                        sim.enrolledKeys(), ie.klatt.pyloros.Profile.PIV_P256, afterDisplay);
             } finally {
                 if (cancel) {
                     Thread.interrupted();
@@ -78,10 +79,24 @@ public final class ReleaseApprovalSmoke {
         }
     }
 
+    private static void rejectProfileMismatch(Path dir, String libSha, String jniSha,
+                                              DemoSimulation sim) throws Exception {
+        try {
+            // PIV keys must never satisfy a Mastercard request, and the check runs before loading.
+            ReleaseApproval.approve(dir, libSha, jniSha, sim.configPath(), sim.enrolledKeys(),
+                    ie.klatt.pyloros.Profile.MASTERCARD_CDA,
+                    text -> { throw new AssertionError("Prompt after profile mismatch"); });
+            throw new AssertionError("Expected a key profile mismatch");
+        } catch (IllegalArgumentException expected) {
+            System.out.println("PASS key profile mismatch refused");
+        }
+    }
+
     private static void rejectDigest(Path dir, String libSha, String jniSha, DemoSimulation sim)
             throws Exception {
         try {
             ReleaseApproval.approve(dir, libSha, jniSha, sim.configPath(), sim.enrolledKeys(),
+                    ie.klatt.pyloros.Profile.PIV_P256,
                     text -> { throw new AssertionError("Prompt after digest mismatch"); });
             throw new AssertionError("Expected a native library verification error");
         } catch (SecurityException expected) {

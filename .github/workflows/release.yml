@@ -1,5 +1,5 @@
 name: Release Maven Central
-run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && 'Physical reader check' || 'Maven Central upload' }}
+run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && format('Physical reader check · {0}', inputs.token_profile) || format('Maven Central upload · {0}', inputs.token_profile) }}
 
 on:
   workflow_dispatch:
@@ -23,6 +23,14 @@ on:
         required: true
         default: true
         type: boolean
+      token_profile:
+        description: Hardware token for approval (Mastercard CDA binds only 4 challenge bytes, see SECURITY.md)
+        required: true
+        default: piv-p256
+        type: choice
+        options:
+          - piv-p256
+          - mastercard-cda
       auto_publish:
         description: Auto-publish after Sonatype Central Portal validation (ignored when dry_run=true)
         required: true
@@ -182,7 +190,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-maven-central:
-    name: Require physical PIV approval
+    name: Require physical token approval
     needs: build-and-verify
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
@@ -246,6 +254,7 @@ jobs:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
           READER_ONLY: ${{ inputs.reader_only }}
           AUTO_PUBLISH: ${{ inputs.auto_publish }}
+          TOKEN_PROFILE: ${{ inputs.token_profile }}
           GATE_DIR: ${{ steps.gate.outputs.dir }}
           LIB_SHA: ${{ steps.gate.outputs.lib }}
           JNI_SHA: ${{ steps.gate.outputs.jni }}
@@ -259,10 +268,11 @@ jobs:
           PYLOROS_CLIENT_CERT_PEM: ${{ secrets.PYLOROS_CLIENT_CERT_PEM }}
           PYLOROS_CLIENT_KEY_PEM: ${{ secrets.PYLOROS_CLIENT_KEY_PEM }}
           PYLOROS_PIV_PUBLIC_KEY_PEM: ${{ secrets.PYLOROS_PIV_PUBLIC_KEY_PEM }}
+          PYLOROS_MASTERCARD_PUBLIC_KEY_PEM: ${{ secrets.PYLOROS_MASTERCARD_PUBLIC_KEY_PEM }}
         run: |
           trap 'rm -rf -- "$GATE_DIR"' EXIT
           bash scripts/approve_maven_release.sh
-          echo '## Pyloros · Physical PIV approval verified over mTLS' >> "$GITHUB_STEP_SUMMARY"
+          echo "## Pyloros · Physical $TOKEN_PROFILE approval verified over mTLS" >> "$GITHUB_STEP_SUMMARY"
           echo "Commit \`$GITHUB_SHA\` · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
