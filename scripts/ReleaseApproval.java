@@ -49,8 +49,9 @@ public final class ReleaseApproval {
     // opts in per run and the environment review stays the primary control.
     static Profile tokenProfile() {
         return switch (required("TOKEN_PROFILE", "piv-p256|mastercard-cda")) {
+            case "piv-p256" -> Profile.PIV_P256;
             case "mastercard-cda" -> Profile.MASTERCARD_CDA;
-            default -> Profile.PIV_P256;
+            default -> throw new IllegalArgumentException("Invalid token profile");
         };
     }
 

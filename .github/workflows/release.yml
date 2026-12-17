@@ -1,5 +1,5 @@
 name: Release Maven Central
-run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && 'Physical reader check' || 'Maven Central upload' }}
+run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && format('Physical reader check · {0}', inputs.token_profile) || format('Maven Central upload · {0}', inputs.token_profile) }}
 
 on:
   workflow_dispatch:
