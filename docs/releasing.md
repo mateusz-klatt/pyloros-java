@@ -14,6 +14,10 @@ deployment.
 | false | false | Live PIV approval before signing and Central upload | `maven-central` |
 
 Both switches default to true. Use Actions → Release Maven Central → Run workflow.
+For a protected review rehearsal on `master`, also select `review_dry_run`.
+After signing the simulated bundle, the run waits for a real `maven-central`
+environment review. This job only records the review, with no checkout,
+credential access, physical token or upload. Live runs ignore this switch.
 Run live checks from protected `master` and select the same commit in `ref`.
 The workflow rejects other revisions before requesting an environment.
 The simulation runs the packaged SDK, JNI and a pinned build of libpyloros
@@ -42,7 +46,8 @@ Never upload the CA signing key or the proxy's private key.
 2. Paste the entire armored age block from the hardware step into that terminal
    without timestamps. End input with Ctrl+D on Unix. The reader name and
    comparison code stay encrypted in public logs.
-3. Check both the reader name and code against Pyloros Tray before presenting
+3. Check the decrypted operation, Maven coordinates, commit, run ID and attempt
+   against GitHub Actions. Check the reader name and code against Pyloros Tray before presenting
    your token. If anything differs, reject the request. An early proof, a
    display failure, cancellation or expiry blocks upload. Only PIV is enabled.
    The workflow cannot enforce the separate password and lockout required for EMV.

@@ -24,9 +24,10 @@ public final class ReleaseApproval {
                 throw new IllegalArgumentException();
             }
             AccountKey key = new AccountKey(Profile.PIV_P256, Files.readAllBytes(Path.of(args[4])));
+            String context = releaseContext();
             boolean verified = approve(Path.of(args[0]), args[1], args[2], Path.of(args[3]),
                     List.of(key), text -> {
-                        System.out.println(encryptPrompt(text));
+                        System.out.println(encryptPrompt(context + text));
                         System.out.flush();
                         if (System.out.checkError()) {
                             throw new IOException("Prompt display failed");
@@ -41,6 +42,26 @@ public final class ReleaseApproval {
         }
         System.err.println("Pyloros denied publication.");
         System.exit(1);
+    }
+
+    private static String releaseContext() {
+        String version = required("PROJECT_VERSION", "[0-9]+\\.[0-9]+\\.[0-9]+(-SNAPSHOT)?");
+        String commit = required("GITHUB_SHA", "[0-9a-f]{40}");
+        String run = required("GITHUB_RUN_ID", "[0-9]+");
+        String attempt = required("GITHUB_RUN_ATTEMPT", "[0-9]+");
+        boolean check = Boolean.parseBoolean(required("READER_ONLY", "true|false"));
+        boolean publish = Boolean.parseBoolean(required("AUTO_PUBLISH", "true|false"));
+        String action = check ? "Reader check only" : publish ? "Upload and publish" : "Upload for validation";
+        return action + " | ie.klatt.pyloros:pyloros:" + version
+                + "\nCommit " + commit + "\nRun " + run + " | attempt " + attempt + "\n";
+    }
+
+    private static String required(String name, String pattern) {
+        String value = System.getenv(name);
+        if (value == null || !value.matches(pattern)) {
+            throw new IllegalArgumentException("Invalid release metadata");
+        }
+        return value;
     }
 
     @FunctionalInterface

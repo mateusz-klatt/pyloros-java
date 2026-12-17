@@ -1,5 +1,5 @@
 name: Release Maven Central
-run-name: Maven gate · ${{ inputs.dry_run && 'Simulation' || inputs.reader_only && 'Reader check' || 'Central upload' }} · ${{ inputs.ref }}
+run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && 'Physical reader check' || 'Maven Central upload' }}
 
 on:
   workflow_dispatch:
@@ -13,6 +13,10 @@ on:
         description: Dry run only (ephemeral GPG sign + local verify; never publishes to Maven Central)
         required: true
         default: true
+        type: boolean
+      review_dry_run:
+        description: Rehearse the protected maven-central review after a simulation (no upload)
+        default: false
         type: boolean
       reader_only:
         description: With dry_run=false, verify a physical token without signing or publishing
@@ -33,7 +37,7 @@ concurrency:
 
 jobs:
   build-and-verify:
-    name: Build, test, and verify release artifacts
+    name: Verify the SDK and simulate PIV approval
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -60,7 +64,7 @@ jobs:
         id: resolve
         env:
           REQUESTED_REF: ${{ inputs.ref }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          REQUIRE_MASTER: ${{ !inputs.dry_run || inputs.review_dry_run }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -69,8 +73,8 @@ jobs:
             echo "::error::Invalid project version"
             exit 1
           fi
-          if [[ "$DRY_RUN" != true && ( "$GITHUB_REF" != refs/heads/master || "$GITHUB_REF_PROTECTED" != true || "$sha" != "$GITHUB_SHA" ) ]]; then
-            echo "::error::A live run requires the exact protected master dispatch commit"
+          if [[ "$REQUIRE_MASTER" == true && ( "$GITHUB_REF" != refs/heads/master || "$GITHUB_REF_PROTECTED" != true || "$sha" != "$GITHUB_SHA" ) ]]; then
+            echo "::error::Environment review requires the exact protected master dispatch commit"
             exit 1
           fi
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
@@ -161,8 +165,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  review-simulation:
+    name: Review signed Maven bundle
+    needs: build-and-verify
+    if: ${{ inputs.dry_run && inputs.review_dry_run }}
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    permissions: {}
+    steps:
+      - name: Record the rehearsal without checking out code or using release credentials
+        run: |
+          {
+            echo '## Maven Central · Environment review approved'
+            echo "Reviewed simulation for commit \`$GITHUB_SHA\`."
+            echo 'No physical token was requested. No package was uploaded.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   publish-maven-central:
-    name: ${{ inputs.reader_only && 'PIV hardware check' || 'PIV approval and Central upload' }}
+    name: Require physical PIV approval
     needs: build-and-verify
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
@@ -223,6 +243,9 @@ jobs:
         id: approval
         timeout-minutes: 2
         env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          READER_ONLY: ${{ inputs.reader_only }}
+          AUTO_PUBLISH: ${{ inputs.auto_publish }}
           GATE_DIR: ${{ steps.gate.outputs.dir }}
           LIB_SHA: ${{ steps.gate.outputs.lib }}
           JNI_SHA: ${{ steps.gate.outputs.jni }}
