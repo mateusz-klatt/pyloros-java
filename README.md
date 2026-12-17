@@ -107,6 +107,22 @@ default `dry_run=true`). See [docs/releasing.md](docs/releasing.md) for the owne
 steps (Central Portal DNS verification for `ie.klatt`, GPG keyserver upload, and the four
 required environment secrets).
 
+### Approving with a YubiKey
+
+Live runs wait for a PIV token on the operator's reader. These pictures come
+from [a reader check on 17 December 2026](https://github.com/mateusz-klatt/pyloros-java/actions/runs/50047697807).
+It approved nothing for publication and uploaded nothing to Maven Central.
+
+Pyloros Tray on Windows shows the client and a one-time code:
+
+![Pyloros Tray dialog for client github-java with code 4YZ6-MZW3, 54 seconds remaining and a Reject button](docs/images/tray-approval.png)
+
+After the YubiKey was presented, GitHub Actions verified the PIV P-256 proof:
+
+![GitHub Actions run "Maven gate · Physical reader check" with the physical PIV approval job passed](docs/images/physical-reader-check.png)
+
+See [docs/releasing.md](docs/releasing.md#physical-approval) for the procedure.
+
 ## Licence
 
 Apache-2.0. See `LICENSE`.
