@@ -243,7 +243,7 @@ jobs:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
           PYLOROS_TUNNEL_HOST: ${{ vars.PYLOROS_TUNNEL_HOST }}
         run: |
-          bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev age iproute2
+          bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev iproute2
           ./run-tests.sh
           bash scripts/prepare_maven_gate.sh live
 
@@ -261,7 +261,6 @@ jobs:
           PYLOROS_SERVER_DNS: ${{ vars.PYLOROS_SERVER_DNS }}
           PYLOROS_PORT: ${{ vars.PYLOROS_PORT }}
           PYLOROS_TUNNEL_HOST: ${{ vars.PYLOROS_TUNNEL_HOST }}
-          PYLOROS_PROMPT_RECIPIENT: ${{ vars.PYLOROS_PROMPT_RECIPIENT }}
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.TUNNEL_SERVICE_TOKEN_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.TUNNEL_SERVICE_TOKEN_SECRET }}
           PYLOROS_CA_CERT_PEM: ${{ secrets.PYLOROS_CA_CERT_PEM }}

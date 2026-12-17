@@ -4,7 +4,6 @@ set -euo pipefail
 umask 077
 : "${GATE_DIR:?}" "${LIB_SHA:?}" "${JNI_SHA:?}" "${PYLOROS_SERVER_DNS:?}"
 : "${PYLOROS_CA_CERT_PEM:?}" "${PYLOROS_CLIENT_CERT_PEM:?}" "${PYLOROS_CLIENT_KEY_PEM:?}"
-: "${PYLOROS_PROMPT_RECIPIENT:?}"
 case ${TOKEN_PROFILE:?} in
     piv-p256) token_key=${PYLOROS_PIV_PUBLIC_KEY_PEM:?} ;;
     mastercard-cda) token_key=${PYLOROS_MASTERCARD_PUBLIC_KEY_PEM:?} ;;
@@ -13,7 +12,6 @@ esac
 
 dns='^[a-zA-Z0-9][a-zA-Z0-9.-]{0,251}[a-zA-Z0-9]$'
 [[ "$PYLOROS_SERVER_DNS" =~ $dns ]]
-[[ "$PYLOROS_PROMPT_RECIPIENT" =~ ^age1[a-z0-9]{58}$ ]]
 port=${PYLOROS_PORT:-8443}
 [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]]
 work=$(mktemp -d "$RUNNER_TEMP/pyloros-mtls.XXXXXXXX")
@@ -71,7 +69,7 @@ client_key = $work/client.key
 timeout_ms = 60000
 EOF
 
-echo "Decrypt the prompt locally and compare with Pyloros Tray before presenting the $TOKEN_PROFILE token."
+echo "Compare the prompt code below with Pyloros Tray before presenting the $TOKEN_PROFILE token."
 timeout 75s java -Djava.io.tmpdir="$work" -cp "$GATE_DIR/sdk.jar:$GATE_DIR/classes" \
     ie.klatt.pyloros.example.ReleaseApproval "$GATE_DIR" "$LIB_SHA" "$JNI_SHA" \
     "$work/remote.conf" "$work/token.pem"

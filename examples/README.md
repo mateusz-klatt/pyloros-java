@@ -97,7 +97,7 @@ Get-FileHash "$LibDir\pyloros.dll", "$LibDir\pyloros_jni.dll" -Algorithm SHA256
 ### Linux / macOS (`:` classpath separator)
 
 ```sh
-java -cp "target/pyloros-0.1.0.jar:examples/target/classes" \
+java -cp "target/pyloros-0.1.1.jar:examples/target/classes" \
   ie.klatt.pyloros.example.PylorosConsoleDemo \
   --library-dir "$HOME/.local/lib/pyloros-java" \
   --library-sha256 "<LIB_SHA256>" \
@@ -108,7 +108,7 @@ java -cp "target/pyloros-0.1.0.jar:examples/target/classes" \
 Other simulated scenarios (`rejected`, `not-verified`, `timeout`, `cancel`):
 
 ```sh
-java -cp "target/pyloros-0.1.0.jar:examples/target/classes" \
+java -cp "target/pyloros-0.1.1.jar:examples/target/classes" \
   ie.klatt.pyloros.example.PylorosConsoleDemo \
   --library-dir "$HOME/.local/lib/pyloros-java" \
   --library-sha256 "<LIB_SHA256>" \
@@ -119,7 +119,7 @@ java -cp "target/pyloros-0.1.0.jar:examples/target/classes" \
 ### Windows (PowerShell — note `;` classpath separator)
 
 ```powershell
-java -cp "target\pyloros-0.1.0.jar;examples\target\classes" `
+java -cp "target\pyloros-0.1.1.jar;examples\target\classes" `
   ie.klatt.pyloros.example.PylorosConsoleDemo `
   --library-dir $LibDir `
   --library-sha256 "<DLL_SHA256>" `
@@ -139,7 +139,7 @@ client timeout. Omit `--timeout-ms` on the CLI to use `timeout_ms` from
 ### Linux / macOS
 
 ```sh
-java -cp "target/pyloros-0.1.0.jar:examples/target/classes" \
+java -cp "target/pyloros-0.1.1.jar:examples/target/classes" \
   ie.klatt.pyloros.example.PylorosConsoleDemo \
   --library-dir "$HOME/.local/lib/pyloros-java" \
   --library-sha256 "<LIB_SHA256>" \
@@ -152,7 +152,7 @@ java -cp "target/pyloros-0.1.0.jar:examples/target/classes" \
 ### Windows (PowerShell)
 
 ```powershell
-java -cp "target\pyloros-0.1.0.jar;examples\target\classes" `
+java -cp "target\pyloros-0.1.1.jar;examples\target\classes" `
   ie.klatt.pyloros.example.PylorosConsoleDemo `
   --library-dir $LibDir `
   --library-sha256 "<DLL_SHA256>" `
