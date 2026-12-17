@@ -52,6 +52,8 @@ jobs:
 
       - name: Resolve exact commit SHA and Maven version
         id: resolve
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -62,7 +64,7 @@ jobs:
           fi
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "project_version=$version" >> "$GITHUB_OUTPUT"
-          echo "Resolved ref ${{ inputs.ref }} -> $sha (version $version)"
+          echo "Resolved ref $REQUESTED_REF -> $sha (version $version)"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -82,6 +84,8 @@ jobs:
       - name: Dry-run ephemeral GPG signing and signature verification
         if: ${{ inputs.dry_run }}
         shell: bash
+        env:
+          PROJECT_VERSION: ${{ steps.resolve.outputs.project_version }}
         run: |
           set -euo pipefail
           gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-dryrun.XXXXXX")"
@@ -103,16 +107,15 @@ jobs:
 
           stage_dir="$RUNNER_TEMP/maven-dryrun-bundle"
           mkdir -p "$stage_dir"
-          version="${{ steps.resolve.outputs.project_version }}"
           cp \
-            "target/pyloros-${version}.pom" \
-            "target/pyloros-${version}.pom.asc" \
-            "target/pyloros-${version}.jar" \
-            "target/pyloros-${version}.jar.asc" \
-            "target/pyloros-${version}-sources.jar" \
-            "target/pyloros-${version}-sources.jar.asc" \
-            "target/pyloros-${version}-javadoc.jar" \
-            "target/pyloros-${version}-javadoc.jar.asc" \
+            "target/pyloros-${PROJECT_VERSION}.pom" \
+            "target/pyloros-${PROJECT_VERSION}.pom.asc" \
+            "target/pyloros-${PROJECT_VERSION}.jar" \
+            "target/pyloros-${PROJECT_VERSION}.jar.asc" \
+            "target/pyloros-${PROJECT_VERSION}-sources.jar" \
+            "target/pyloros-${PROJECT_VERSION}-sources.jar.asc" \
+            "target/pyloros-${PROJECT_VERSION}-javadoc.jar" \
+            "target/pyloros-${PROJECT_VERSION}-javadoc.jar.asc" \
             "$stage_dir/"
           (cd "$stage_dir" && sha256sum * > checksums.txt)
           cat "$stage_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -168,6 +171,7 @@ jobs:
 
       - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
         env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
@@ -216,18 +220,18 @@ jobs:
             -Dpyloros.central.autoPublish="$AUTO_PUBLISH" \
             -Dpyloros.central.waitUntil="$wait_until"
 
-          version="${{ needs.build-and-verify.outputs.project_version }}"
+          bash scripts/verify_release_artifacts.sh --verify-signatures
           (
             cd target
             sha256sum \
-              "pyloros-${version}.pom" \
-              "pyloros-${version}.pom.asc" \
-              "pyloros-${version}.jar" \
-              "pyloros-${version}.jar.asc" \
-              "pyloros-${version}-sources.jar" \
-              "pyloros-${version}-sources.jar.asc" \
-              "pyloros-${version}-javadoc.jar" \
-              "pyloros-${version}-javadoc.jar.asc"
+              "pyloros-${PROJECT_VERSION}.pom" \
+              "pyloros-${PROJECT_VERSION}.pom.asc" \
+              "pyloros-${PROJECT_VERSION}.jar" \
+              "pyloros-${PROJECT_VERSION}.jar.asc" \
+              "pyloros-${PROJECT_VERSION}-sources.jar" \
+              "pyloros-${PROJECT_VERSION}-sources.jar.asc" \
+              "pyloros-${PROJECT_VERSION}-javadoc.jar" \
+              "pyloros-${PROJECT_VERSION}-javadoc.jar.asc"
           ) > "$RUNNER_TEMP/maven-release-checksums.txt"
           cat "$RUNNER_TEMP/maven-release-checksums.txt" >> "$GITHUB_STEP_SUMMARY"
 
