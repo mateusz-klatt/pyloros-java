@@ -37,7 +37,6 @@ Never upload the CA signing key or the proxy's private key.
 | Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted PIV P-256 public key of the release operator |
 | Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEY_PEM` | Card public key for `token_profile=mastercard-cda`. Leave unset to allow PIV only. |
 | Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
-| Variable `PYLOROS_PROMPT_RECIPIENT` | Public X25519 recipient from `age-keygen` on the operator's machine |
 | Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Access TCP hostname. Otherwise the runner connects directly to the configured server. |
 | Optional secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Cloudflare Access service token. Set both when the route has an Access application, or neither on a raw TCP route. A partial pair is rejected. |
 
@@ -45,14 +44,11 @@ Pyloros still enforces mTLS, the configured server identity, the client certific
 allowlist and a verified PIV proof on every route. The reader check never
 changes Cloudflare policy or retries a failed Access login without credentials.
 
-1. Keep the age identity on your workstation. Before approving the job, open
-   `age --decrypt -i <identity-file>` and the live Actions log. Check the
+1. Before approving the job, open the live Actions log and check the
    repository, exact commit and intended operation before granting access.
-2. Paste the entire armored age block from the hardware step into that terminal
-   without timestamps. End input with Ctrl+D on Unix. The reader name and
-   comparison code stay encrypted in public logs.
-3. Check the decrypted operation, Maven coordinates, commit, run ID and attempt
-   against GitHub Actions. Check the reader name and code against Pyloros Tray before presenting
+2. Check the printed operation, Maven coordinates, commit, run ID, attempt and
+   comparison code in the hardware step log (the reader DNS name is omitted from
+   public logs). Compare the code against Pyloros Tray before presenting
    your token. If anything differs, reject the request. An early proof, a
    display failure, cancellation or expiry blocks upload. PIV is the default.
    `token_profile=mastercard-cda` is an explicit owner opt-in: a Mastercard CDA
@@ -71,19 +67,19 @@ code is single-use.
 
    ![Pending review of the hardware-test environment](images/gh-review-pending.png)
 
-2. After approval, the hardware step prints the prompt as an armored age block.
-   The reader name and comparison code stay encrypted in the public log.
+2. After approval, the hardware step prints the release metadata and single-use
+   comparison code (without the reader DNS name).
 
-   ![Hardware step with the encrypted prompt](images/gh-hardware-step.png)
+   ![Hardware step prompt](images/gh-hardware-step.png)
 
-3. Pyloros Tray shows the same comparison code. Compare it with the decrypted
-   prompt, then present the token to the reader.
+3. Pyloros Tray shows the same comparison code. Compare it with the Actions
+   log, then present the token to the reader.
 4. The run ends only after a verified PIV proof for that attempt.
 
    ![Run summary after a verified PIV approval](images/gh-run-summary.png)
 
-The client acknowledges output of the encrypted prompt. It cannot verify that
-the operator decrypted or compared it. Token possession is verified for a fresh
+The client acknowledges output of the prompt. It cannot verify that
+the operator compared it. Token possession is verified for a fresh
 session. The token does not sign the Maven bundle or commit. The publishing job
 builds the selected revision again and signs it with the release GPG key.
 
