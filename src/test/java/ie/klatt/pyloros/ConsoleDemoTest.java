@@ -5,14 +5,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ie.klatt.pyloros.example.PylorosConsoleDemo;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,8 +29,8 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Contract tests for {@link PylorosConsoleDemo} against the {@code libpyloros}
  * test double: verifies CLI argument validation, prompt flush-before-ACK
- * ordering, distinct outcomes and exit codes, cancellation, and zero fallback
- * from real mode to {@code --demo}.
+ * ordering, shared exit code table (0/1/2/3/4/10), {@code SIGINT} temporary
+ * credential cleanup, and zero fallback from real mode to {@code --demo}.
  */
 @Tag("mock")
 class ConsoleDemoTest {
@@ -62,10 +67,14 @@ class ConsoleDemoTest {
         return p;
     }
 
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
     @Test
     void helpPrintsUsageAndExitsZero() {
         RunOutput r = exec("--help");
-        assertEquals(PylorosConsoleDemo.EXIT_VERIFIED, r.code());
+        assertEquals(PylorosConsoleDemo.EXIT_HELP, r.code());
         assertTrue(r.out().contains("PylorosConsoleDemo"));
         assertTrue(r.out().contains("Exit codes:"));
         assertEquals("", r.err());
@@ -75,18 +84,18 @@ class ConsoleDemoTest {
     void usageErrorsRejectInvalidOrAmbiguousOptions(@TempDir Path dir) throws Exception {
         Path pem = writeSyntheticPem(dir, "k.pem", "synthetic-usage");
 
-        // Missing digests
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE,
+        // Missing digests -> EXIT_ERROR (1)
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR,
                 exec("--library-dir", TestNatives.dir().toString(), "--demo").code());
 
-        // Combining --demo with real-mode --config or --key is strictly refused
+        // Combining --demo with real-mode --config or --key is strictly refused -> EXIT_ERROR (1)
         RunOutput mixed = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
                 "--bridge-sha256", bridgeSha,
                 "--demo",
                 "--config", mockConfig.toString());
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, mixed.code());
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, mixed.code());
         assertTrue(mixed.err().contains("--demo cannot be combined"));
 
         RunOutput mixedKey = exec(
@@ -95,10 +104,10 @@ class ConsoleDemoTest {
                 "--bridge-sha256", bridgeSha,
                 "--demo",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, mixedKey.code());
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, mixedKey.code());
 
-        // --demo forbids --allow-early-response (always uses standard production flow)
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, exec(
+        // --allow-early-response is not offered by the CLI
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
                 "--bridge-sha256", bridgeSha,
@@ -106,7 +115,7 @@ class ConsoleDemoTest {
                 "--allow-early-response").code());
 
         // Both --library-dir and --library refused
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, exec(
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library", lib.toString(),
                 "--bridge", bridge.toString(),
@@ -115,14 +124,14 @@ class ConsoleDemoTest {
                 "--demo").code());
 
         // Missing real-mode required flags
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, exec(
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
                 "--bridge-sha256", bridgeSha,
                 "--config", mockConfig.toString()).code());
 
         // Invalid profile or timeout
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, exec(
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
                 "--bridge-sha256", bridgeSha,
@@ -130,7 +139,7 @@ class ConsoleDemoTest {
                 "--account", "mock:verify:0",
                 "--key", "bad-profile:" + pem).code());
 
-        assertEquals(PylorosConsoleDemo.EXIT_USAGE, exec(
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
                 "--bridge-sha256", bridgeSha,
@@ -164,10 +173,10 @@ class ConsoleDemoTest {
     }
 
     @Test
-    void distinctOutcomesAndNoFallbackToSimulationOnRealError(@TempDir Path dir) throws Exception {
+    void sharedExitCodeMapAndNoFallbackToSimulationOnRealError(@TempDir Path dir) throws Exception {
         Path pem = writeSyntheticPem(dir, "k0.pem", "demo-outcomes");
 
-        // Operator rejected
+        // Operator rejected -> EXIT_DENIED (2)
         RunOutput rejected = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
@@ -175,12 +184,12 @@ class ConsoleDemoTest {
                 "--config", mockConfig.toString(),
                 "--account", "mock:reject",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_REJECTED, rejected.code());
+        assertEquals(PylorosConsoleDemo.EXIT_DENIED, rejected.code());
         assertTrue(rejected.err().contains("REJECTED:"));
         assertFalse(rejected.out().contains("SIMULATION"));
         assertFalse(rejected.err().contains("SIMULATION"));
 
-        // Signature mismatch
+        // Signature mismatch -> EXIT_DENIED (2)
         RunOutput wrongKey = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
@@ -188,10 +197,10 @@ class ConsoleDemoTest {
                 "--config", mockConfig.toString(),
                 "--account", "mock:wrong-key",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_NOT_VERIFIED, wrongKey.code());
+        assertEquals(PylorosConsoleDemo.EXIT_DENIED, wrongKey.code());
         assertTrue(wrongKey.err().contains("NOT_VERIFIED:"));
 
-        // Early response denied by default, accepted with --allow-early-response
+        // Early response -> EXIT_DENIED (2)
         RunOutput earlyDenied = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
@@ -199,21 +208,10 @@ class ConsoleDemoTest {
                 "--config", mockConfig.toString(),
                 "--account", "mock:early:0",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_EARLY_RESPONSE, earlyDenied.code());
+        assertEquals(PylorosConsoleDemo.EXIT_DENIED, earlyDenied.code());
         assertTrue(earlyDenied.err().contains("EARLY_RESPONSE:"));
 
-        RunOutput earlyAllowed = exec(
-                "--library-dir", TestNatives.dir().toString(),
-                "--library-sha256", libSha,
-                "--bridge-sha256", bridgeSha,
-                "--config", mockConfig.toString(),
-                "--account", "mock:early:0",
-                "--key", "piv-p256:" + pem,
-                "--allow-early-response");
-        assertEquals(PylorosConsoleDemo.EXIT_VERIFIED, earlyAllowed.code());
-        assertTrue(earlyAllowed.out().contains("responseBeforeAck=true"));
-
-        // Policy refusal (host-denied)
+        // Policy refusal (host-denied) -> EXIT_DENIED (2)
         RunOutput hostDenied = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
@@ -221,10 +219,17 @@ class ConsoleDemoTest {
                 "--config", mockConfig.toString(),
                 "--account", "mock:host-denied",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_POLICY_OR_DISPLAY, hostDenied.code());
+        assertEquals(PylorosConsoleDemo.EXIT_DENIED, hostDenied.code());
         assertTrue(hostDenied.err().contains("HOST_DENIED:"));
 
-        // Protocol error -> EXIT_READER_OR_TRANSPORT
+        // Timeout / prompt-not-shown -> EXIT_TIMEOUT (4)
+        assertEquals(4, PylorosConsoleDemo.exitCodeFor(Outcome.TIMEOUT));
+        assertEquals(4, PylorosConsoleDemo.exitCodeFor(Outcome.PROMPT_NOT_SHOWN));
+        assertEquals(3, PylorosConsoleDemo.exitCodeFor(Outcome.CANCELLED));
+        assertEquals(2, PylorosConsoleDemo.exitCodeFor(Outcome.PROFILE_DENIED));
+        assertEquals(1, PylorosConsoleDemo.exitCodeFor(Outcome.UNREACHABLE));
+
+        // Protocol error -> EXIT_ERROR (1)
         RunOutput protoErr = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
@@ -232,10 +237,10 @@ class ConsoleDemoTest {
                 "--config", mockConfig.toString(),
                 "--account", "mock:bad-code",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_READER_OR_TRANSPORT, protoErr.code());
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, protoErr.code());
         assertTrue(protoErr.err().contains("PROTOCOL_ERROR:"));
 
-        // Bad config -> EXIT_CLIENT_ERROR, never falls back to --demo
+        // Bad config -> EXIT_ERROR (1), never falls back to --demo
         RunOutput badConf = exec(
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
@@ -243,7 +248,7 @@ class ConsoleDemoTest {
                 "--config", mockConfig.resolveSibling("bad-ca.conf").toString(),
                 "--account", "mock:verify:0",
                 "--key", "piv-p256:" + pem);
-        assertEquals(PylorosConsoleDemo.EXIT_CLIENT_ERROR, badConf.code());
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, badConf.code());
         assertTrue(badConf.err().contains("CONFIG"));
         assertFalse(badConf.out().contains("SIMULATION"));
         assertFalse(badConf.err().contains("SIMULATION"));
@@ -300,12 +305,12 @@ class ConsoleDemoTest {
                 },
                 new PrintWriter(brokenOut),
                 new PrintWriter(errBuf));
-        assertEquals(PylorosConsoleDemo.EXIT_POLICY_OR_DISPLAY, rc);
+        assertEquals(PylorosConsoleDemo.EXIT_ERROR, rc);
         assertTrue(errBuf.toString().contains("DISPLAY_FAILED:"));
     }
 
     @Test
-    void threadInterruptCancelsHangingAttempt(@TempDir Path dir) throws Exception {
+    void threadInterruptCancelsHangingAttemptWithExitCode3(@TempDir Path dir) throws Exception {
         Path pem = writeSyntheticPem(dir, "k.pem", "demo-cancel");
         StringWriter outBuf = new StringWriter();
         StringWriter errBuf = new StringWriter();
@@ -327,18 +332,19 @@ class ConsoleDemoTest {
         t.join(5_000);
         assertFalse(t.isAlive());
         assertEquals(PylorosConsoleDemo.EXIT_CANCELLED, code.get(), errBuf.toString());
+        assertEquals(3, code.get());
         assertTrue(errBuf.toString().contains("CANCELLED:"));
     }
 
     @Test
-    void freshJvmRejectsBadSha256AndAcceptsValidSha256(@TempDir Path dir) throws Exception {
+    void freshJvmRejectsBadSha256WithCode10AndAcceptsValidSha256(@TempDir Path dir) throws Exception {
         Path pem = writeSyntheticPem(dir, "fresh.pem", "fresh-jvm-demo");
-        boolean win = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
-        Path javaBin = Path.of(System.getProperty("java.home"), "bin", win ? "java.exe" : "java");
+        Path javaBin = Path.of(System.getProperty("java.home"), "bin",
+                isWindows() ? "java.exe" : "java");
         String cp = System.getProperty("java.class.path");
 
-        // 1. Wrong library SHA-256 in a fresh JVM -> refused with EXIT_CLIENT_ERROR (10)
-        ProcessBuilder badLibPb = new ProcessBuilder(buildChildCmd(javaBin, cp,
+        // 1. Wrong library SHA-256 in a fresh JVM -> refused with EXIT_LIBRARY_LOAD (10)
+        ProcessBuilder badLibPb = new ProcessBuilder(buildChildCmd(javaBin, cp, null,
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", "00".repeat(32),
                 "--bridge-sha256", bridgeSha,
@@ -349,11 +355,12 @@ class ConsoleDemoTest {
         Process badProc = badLibPb.start();
         String badOut = new String(badProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(badProc.waitFor(30, TimeUnit.SECONDS));
-        assertEquals(PylorosConsoleDemo.EXIT_CLIENT_ERROR, badProc.exitValue(), badOut);
+        assertEquals(PylorosConsoleDemo.EXIT_LIBRARY_LOAD, badProc.exitValue(), badOut);
+        assertEquals(10, badProc.exitValue());
         assertTrue(badOut.contains("Native library verification failed"), badOut);
 
         // 2. Valid digests in a fresh JVM -> EXIT_VERIFIED (0)
-        ProcessBuilder okPb = new ProcessBuilder(buildChildCmd(javaBin, cp,
+        ProcessBuilder okPb = new ProcessBuilder(buildChildCmd(javaBin, cp, null,
                 "--library-dir", TestNatives.dir().toString(),
                 "--library-sha256", libSha,
                 "--bridge-sha256", bridgeSha,
@@ -368,15 +375,69 @@ class ConsoleDemoTest {
         assertTrue(okOut.contains("VERIFIED: keyIndex=0 profile=PIV_P256"), okOut);
     }
 
-    private static List<String> buildChildCmd(Path javaBin, String cp, String... demoArgs) {
-        java.util.ArrayList<String> cmd = new java.util.ArrayList<>();
+    @Test
+    void sigintAfterPromptCancelsAndDeletesTemporaryDemoCredentials(@TempDir Path dir)
+            throws Exception {
+        if (isWindows()) {
+            return;
+        }
+        Path isolatedTmp = Files.createDirectory(dir.resolve("isolated-tmp"));
+        Files.setPosixFilePermissions(isolatedTmp, PosixFilePermissions.fromString("rwx------"));
+
+        Path javaBin = Path.of(System.getProperty("java.home"), "bin", "java");
+        String cp = System.getProperty("java.class.path");
+        ProcessBuilder pb = new ProcessBuilder(buildChildCmd(javaBin, cp, isolatedTmp,
+                "--library-dir", TestNatives.dir().toString(),
+                "--library-sha256", libSha,
+                "--bridge-sha256", bridgeSha,
+                "--demo",
+                "--demo-scenario", "timeout",
+                "--account", "mock:hang"));
+        pb.redirectErrorStream(true);
+        Process child = pb.start();
+
+        StringBuilder fullOutput = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
+            boolean sawPrompt = false;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                fullOutput.append(line).append('\n');
+                if (!sawPrompt && line.contains("Comparison code (EKM) :")) {
+                    sawPrompt = true;
+                    Process killer = new ProcessBuilder(
+                            "/bin/kill", "-INT", Long.toString(child.pid())).start();
+                    assertTrue(killer.waitFor(5, TimeUnit.SECONDS));
+                    assertEquals(0, killer.exitValue());
+                }
+            }
+            assertTrue(sawPrompt, "prompt was never displayed before EOF:\n" + fullOutput);
+        }
+        assertTrue(child.waitFor(10, TimeUnit.SECONDS), "child JVM hung on SIGINT");
+        assertTrue(fullOutput.toString().contains("CANCELLED:"), fullOutput.toString());
+
+        List<Path> remaining;
+        try (var entries = Files.list(isolatedTmp)) {
+            remaining = entries
+                    .filter(p -> p.getFileName().toString().startsWith("pyloros-demo-sim-"))
+                    .toList();
+        }
+        assertEquals(List.of(), remaining, "ephemeral demo directory leaked after SIGINT");
+    }
+
+    private static List<String> buildChildCmd(Path javaBin, String cp, Path customTmpDir,
+                                              String... demoArgs) {
+        List<String> cmd = new ArrayList<>();
         String asan = System.getenv("PYLOROS_ASAN_RT");
         if (asan != null && !asan.isEmpty()) {
-            boolean mac = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("mac");
+            boolean mac = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
             cmd.add("/usr/bin/env");
             cmd.add((mac ? "DYLD_INSERT_LIBRARIES=" : "LD_PRELOAD=") + asan);
         }
         cmd.add(javaBin.toString());
+        if (customTmpDir != null) {
+            cmd.add("-Djava.io.tmpdir=" + customTmpDir);
+        }
         cmd.add("-cp");
         cmd.add(cp);
         cmd.add(PylorosConsoleDemo.class.getName());

@@ -179,10 +179,19 @@ final class DemoSimulation implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
+        // Clear any interrupt flag while joining the loopback thread and deleting temporary
+        // credentials so Ctrl-C / SIGINT cleanup never aborts halfway through deletion.
+        boolean wasInterrupted = Thread.interrupted();
         try {
-            stub.close();
+            try {
+                stub.close();
+            } finally {
+                deleteWorkDir(workDir);
+            }
         } finally {
-            deleteWorkDir(workDir);
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -202,27 +211,37 @@ final class DemoSimulation implements AutoCloseable {
     }
 
     private static void deleteWorkDir(Path dir) throws IOException {
-        if (dir == null || !Files.exists(dir)) {
+        if (dir == null) {
             return;
         }
-        List<Path> paths;
-        try (var walk = Files.walk(dir)) {
-            paths = walk.sorted(Comparator.reverseOrder()).toList();
-        }
-        IOException firstError = null;
-        for (Path p : paths) {
-            try {
-                Files.deleteIfExists(p);
-            } catch (IOException e) {
-                if (firstError == null) {
-                    firstError = new IOException("failed to delete temporary simulation file " + p, e);
-                } else {
-                    firstError.addSuppressed(e);
+        boolean wasInterrupted = Thread.interrupted();
+        try {
+            if (!Files.exists(dir)) {
+                return;
+            }
+            List<Path> paths;
+            try (var walk = Files.walk(dir)) {
+                paths = walk.sorted(Comparator.reverseOrder()).toList();
+            }
+            IOException firstError = null;
+            for (Path p : paths) {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    if (firstError == null) {
+                        firstError = new IOException("failed to delete temporary simulation file " + p, e);
+                    } else {
+                        firstError.addSuppressed(e);
+                    }
                 }
             }
-        }
-        if (firstError != null) {
-            throw firstError;
+            if (firstError != null) {
+                throw firstError;
+            }
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -551,8 +570,9 @@ final class DemoSimulation implements AutoCloseable {
                 cmd.addAll(List.of("-sigalg", "SHA256withECDSA", "-validity", "2"));
             }
             Path log = Files.createTempFile(workDir, "keytool-", ".log");
+            Process p = null;
             try {
-                Process p = new ProcessBuilder(cmd).redirectErrorStream(true)
+                p = new ProcessBuilder(cmd).redirectErrorStream(true)
                         .redirectOutput(log.toFile()).start();
                 if (!p.waitFor(60, TimeUnit.SECONDS)) {
                     p.destroyForcibly();
@@ -561,8 +581,27 @@ final class DemoSimulation implements AutoCloseable {
                 if (p.exitValue() != 0) {
                     throw new IOException("keytool " + args[0] + " failed: " + Files.readString(log));
                 }
+            } catch (InterruptedException e) {
+                if (p != null) {
+                    p.destroyForcibly();
+                    Thread.interrupted();
+                    try {
+                        p.waitFor(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        // Terminating child keytool before directory cleanup.
+                    }
+                }
+                Thread.currentThread().interrupt();
+                throw e;
             } finally {
-                Files.deleteIfExists(log);
+                boolean wasInterrupted = Thread.interrupted();
+                try {
+                    Files.deleteIfExists(log);
+                } finally {
+                    if (wasInterrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
             }
         }
     }

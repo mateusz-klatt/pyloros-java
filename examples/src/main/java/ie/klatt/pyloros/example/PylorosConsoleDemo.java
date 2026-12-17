@@ -23,6 +23,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Console demonstration for {@code pyloros-java} using strictly the public
@@ -35,22 +38,22 @@ import java.util.Set;
  *       caller-supplied public key PEM files. Real mode <em>never</em> falls back to
  *       simulation on error.</li>
  *   <li><b>Simulation mode</b> ({@code --demo}): starts an ephemeral loopback TLS 1.3 v3
- *       reader stub with throwaway P-256 credentials in a private {@code 0700} temporary
- *       directory deleted unconditionally on exit, clearly labeling all output as a
+ *       reader stub with throwaway P-256 credentials in a private {@code 0700} /
+ *       protected-DACL temporary directory deleted unconditionally on exit (including
+ *       on {@code Ctrl-C} / {@code SIGINT}), clearly labeling all output as a
  *       no-hardware simulation.</li>
  * </ul>
  */
 public final class PylorosConsoleDemo {
     public static final int EXIT_VERIFIED = 0;
-    public static final int EXIT_USAGE = 2;
-    public static final int EXIT_REJECTED = 3;
-    public static final int EXIT_NOT_VERIFIED = 4;
-    public static final int EXIT_TIMEOUT = 5;
-    public static final int EXIT_CANCELLED = 6;
-    public static final int EXIT_EARLY_RESPONSE = 7;
-    public static final int EXIT_POLICY_OR_DISPLAY = 8;
-    public static final int EXIT_READER_OR_TRANSPORT = 9;
-    public static final int EXIT_CLIENT_ERROR = 10;
+    public static final int EXIT_HELP = 0;
+    public static final int EXIT_ERROR = 1;
+    public static final int EXIT_DENIED = 2;
+    public static final int EXIT_CANCELLED = 3;
+    public static final int EXIT_TIMEOUT = 4;
+    public static final int EXIT_LIBRARY_LOAD = 10;
+
+    private static final AtomicBoolean JVM_SHUTTING_DOWN = new AtomicBoolean(false);
 
     private PylorosConsoleDemo() {}
 
@@ -62,7 +65,11 @@ public final class PylorosConsoleDemo {
         int code = run(args, out, err);
         out.flush();
         err.flush();
-        System.exit(code);
+        // Never call System.exit while a JVM shutdown hook is running (System.exit blocks forever
+        // during shutdown); let main return so the JVM finishes its signal exit (e.g. 130 on SIGINT).
+        if (!JVM_SHUTTING_DOWN.get()) {
+            System.exit(code);
+        }
     }
 
     public static int run(String[] args, PrintWriter out, PrintWriter err) {
@@ -82,12 +89,12 @@ public final class PylorosConsoleDemo {
             err.println("Usage error: " + e.getMessage());
             err.println("Run with --help for options and exit codes.");
             err.flush();
-            return EXIT_USAGE;
+            return EXIT_ERROR;
         }
         if (opts.help) {
             printHelp(out);
             out.flush();
-            return EXIT_VERIFIED;
+            return EXIT_HELP;
         }
 
         try {
@@ -96,13 +103,50 @@ public final class PylorosConsoleDemo {
                  | IllegalStateException e) {
             err.println("Native library verification failed: " + e.getMessage());
             err.flush();
-            return EXIT_CLIENT_ERROR;
+            return EXIT_LIBRARY_LOAD;
         }
 
-        if (opts.demo) {
-            return executeDemo(opts, out, err);
+        return withShutdownCleanup(() -> opts.demo
+                ? executeDemo(opts, out, err)
+                : executeReal(opts, out, err));
+    }
+
+    @FunctionalInterface
+    private interface Action {
+        int execute();
+    }
+
+    /**
+     * Registers a JVM shutdown hook covering both simulation key generation and
+     * active client attempts. On {@code Ctrl-C} / {@code SIGINT}, the hook
+     * interrupts the driving thread and waits up to 5 s on a {@link CountDownLatch}
+     * released only after the client and temporary simulation directory are closed.
+     */
+    private static int withShutdownCleanup(Action action) {
+        Thread caller = Thread.currentThread();
+        CountDownLatch cleanupFinished = new CountDownLatch(1);
+        Thread shutdownHook = new Thread(() -> {
+            JVM_SHUTTING_DOWN.set(true);
+            caller.interrupt();
+            try {
+                cleanupFinished.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }, "pyloros-demo-shutdown-hook");
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
+        try {
+            return action.execute();
+        } finally {
+            cleanupFinished.countDown();
+            if (!JVM_SHUTTING_DOWN.get()) {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdownHook);
+                } catch (IllegalStateException ignored) {
+                    // JVM shutdown started concurrently.
+                }
+            }
         }
-        return executeReal(opts, out, err);
     }
 
     private static int executeReal(CliOptions opts, PrintWriter out, PrintWriter err) {
@@ -115,18 +159,20 @@ public final class PylorosConsoleDemo {
                 err.flush();
             }
             AuthenticationRequest request = buildRequest(
-                    opts.account, keys, opts.allowedProfiles, opts.timeoutMs, opts.allowEarlyResponse);
-            AuthenticationResult result = runWithShutdownCancel(
-                    opts.config, request, out, false, null);
-            return reportResult(result, false, out, err);
+                    opts.account, keys, opts.allowedProfiles, opts.timeoutMs);
+            try (RemoteClient client = RemoteClient.open(opts.config)) {
+                AuthenticationResult result = client.authenticate(
+                        request, prompt -> displayPrompt(prompt, out, false, null));
+                return reportResult(result, false, out, err);
+            }
         } catch (PylorosException e) {
             err.println("Pyloros client error [" + e.code() + "]: " + e.getMessage());
             err.flush();
-            return EXIT_CLIENT_ERROR;
+            return EXIT_ERROR;
         } catch (IOException | IllegalArgumentException | IllegalStateException e) {
             err.println("Client configuration error: " + e.getMessage());
             err.flush();
-            return EXIT_CLIENT_ERROR;
+            return EXIT_ERROR;
         }
     }
 
@@ -144,8 +190,7 @@ public final class PylorosConsoleDemo {
                     opts.account != null ? opts.account : "demo-session",
                     sim.enrolledKeys(),
                     Profile.defaults(),
-                    effectiveTimeout,
-                    false);
+                    effectiveTimeout);
             Thread caller = Thread.currentThread();
             Runnable afterFlush = () -> {
                 sim.onPromptFlushed();
@@ -154,11 +199,12 @@ public final class PylorosConsoleDemo {
                 }
             };
             AuthenticationResult result;
-            try {
-                result = runWithShutdownCancel(sim.configPath(), request, out, true, afterFlush);
+            try (RemoteClient client = RemoteClient.open(sim.configPath())) {
+                result = client.authenticate(
+                        request, prompt -> displayPrompt(prompt, out, true, afterFlush));
             } finally {
                 if (autoCancel) {
-                    // Clear the synthetic demo interrupt so cleanup can join threads cleanly.
+                    // Clear the synthetic demo interrupt; real thread interrupts stay preserved.
                     Thread.interrupted();
                 }
             }
@@ -167,49 +213,34 @@ public final class PylorosConsoleDemo {
                 sim.verifyServerHealthy();
             }
             return reportResult(result, true, out, err);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            err.println("[SIMULATION / DEMO — NO HARDWARE] CANCELLED: simulation interrupted before start completed.");
+            err.flush();
+            return EXIT_CANCELLED;
         } catch (PylorosException e) {
             err.println(DemoSimulation.BANNER);
             err.println("Pyloros simulation client error [" + e.code() + "]: " + e.getMessage());
             err.flush();
-            return EXIT_CLIENT_ERROR;
+            return EXIT_ERROR;
         } catch (Exception e) {
             err.println(DemoSimulation.BANNER);
             err.println("Simulation setup error: " + e.getMessage());
             err.flush();
-            return EXIT_CLIENT_ERROR;
+            return EXIT_ERROR;
         }
     }
 
     private static AuthenticationRequest buildRequest(String account, List<AccountKey> keys,
-                                                      Set<Profile> allowedProfiles, int timeoutMs,
-                                                      boolean allowEarlyResponse) {
+                                                      Set<Profile> allowedProfiles, int timeoutMs) {
         AuthenticationRequest.Builder builder = AuthenticationRequest.builder()
                 .account(account)
                 .keys(keys)
-                .allowedProfiles(allowedProfiles)
-                .allowResponseBeforeAck(allowEarlyResponse);
+                .allowedProfiles(allowedProfiles);
         if (timeoutMs > 0) {
             builder.timeout(Duration.ofMillis(timeoutMs));
         }
         return builder.build();
-    }
-
-    private static AuthenticationResult runWithShutdownCancel(
-            Path configPath, AuthenticationRequest request, PrintWriter out,
-            boolean demoMode, Runnable afterFlushHook) {
-        Thread caller = Thread.currentThread();
-        Thread shutdownHook = new Thread(caller::interrupt, "pyloros-demo-cancel-hook");
-        Runtime.getRuntime().addShutdownHook(shutdownHook);
-        try (RemoteClient client = RemoteClient.open(configPath)) {
-            return client.authenticate(
-                    request, prompt -> displayPrompt(prompt, out, demoMode, afterFlushHook));
-        } finally {
-            try {
-                Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
-                // JVM shutdown is already in progress.
-            }
-        }
     }
 
     /**
@@ -243,8 +274,7 @@ public final class PylorosConsoleDemo {
         Outcome outcome = result.outcome();
         if (result.isVerified()) {
             out.println(prefix + "VERIFIED: keyIndex=" + result.keyIndex().orElse(-1)
-                    + " profile=" + result.profile().map(Enum::name).orElse("UNKNOWN")
-                    + (result.responseBeforeAck() ? " (responseBeforeAck=true)" : ""));
+                    + " profile=" + result.profile().map(Enum::name).orElse("UNKNOWN"));
             out.flush();
             return EXIT_VERIFIED;
         }
@@ -278,19 +308,16 @@ public final class PylorosConsoleDemo {
         };
     }
 
-    static int exitCodeFor(Outcome outcome) {
+    public static int exitCodeFor(Outcome outcome) {
         return switch (outcome) {
             case VERIFIED -> EXIT_VERIFIED;
-            case REJECTED -> EXIT_REJECTED;
-            case NOT_VERIFIED -> EXIT_NOT_VERIFIED;
-            case TIMEOUT -> EXIT_TIMEOUT;
+            case REJECTED, NOT_VERIFIED, HOST_DENIED, PROFILE_DENIED, EARLY_RESPONSE ->
+                    EXIT_DENIED;
             case CANCELLED -> EXIT_CANCELLED;
-            case EARLY_RESPONSE -> EXIT_EARLY_RESPONSE;
-            case HOST_DENIED, PROFILE_DENIED, PROMPT_NOT_SHOWN, DISPLAY_FAILED ->
-                    EXIT_POLICY_OR_DISPLAY;
-            case BUSY, UNAVAILABLE, SIGNING_FAILED, UNREACHABLE, TLS_ERROR,
+            case TIMEOUT, PROMPT_NOT_SHOWN -> EXIT_TIMEOUT;
+            case DISPLAY_FAILED, BUSY, UNAVAILABLE, SIGNING_FAILED, UNREACHABLE, TLS_ERROR,
                  PROTOCOL_MISMATCH, PROTOCOL_ERROR, REMOTE_ERROR, INTERNAL_ERROR,
-                 CONTRACT_ERROR -> EXIT_READER_OR_TRANSPORT;
+                 CONTRACT_ERROR -> EXIT_ERROR;
         };
     }
 
@@ -318,7 +345,7 @@ public final class PylorosConsoleDemo {
         out.println("  Real mode:");
         out.println("    PylorosConsoleDemo --library-dir <dir> --library-sha256 <hex> --bridge-sha256 <hex> \\");
         out.println("      --config <remote.conf> --account <pseudonym> --key <profile>:<pem-file> [--key ...] \\");
-        out.println("      [--allow-profile <profile>] [--timeout-ms <100..60000>] [--allow-early-response]");
+        out.println("      [--allow-profile <profile>] [--timeout-ms <100..60000>]");
         out.println();
         out.println("  Hardwareless simulation mode (never fallen back to from real mode):");
         out.println("    PylorosConsoleDemo --library-dir <dir> --library-sha256 <hex> --bridge-sha256 <hex> \\");
@@ -333,15 +360,11 @@ public final class PylorosConsoleDemo {
         out.println();
         out.println("Exit codes:");
         out.println("   0  VERIFIED");
-        out.println("   2  CLI usage error");
-        out.println("   3  REJECTED by operator at reader");
-        out.println("   4  NOT_VERIFIED (signature mismatch)");
-        out.println("   5  TIMEOUT");
-        out.println("   6  CANCELLED locally");
-        out.println("   7  EARLY_RESPONSE (before prompt display ACK)");
-        out.println("   8  Policy refusal or prompt display failure");
-        out.println("   9  Reader, transport, TLS, or protocol failure");
-        out.println("  10  Native loader or client setup failure");
+        out.println("   1  CLI usage, configuration, display, reader, transport, TLS, or protocol error");
+        out.println("   2  Authentication denied (REJECTED, NOT_VERIFIED, HOST_DENIED, PROFILE_DENIED, EARLY_RESPONSE)");
+        out.println("   3  CANCELLED (programmatic cancellation or --demo-scenario cancel; OS/JVM sets 130 on SIGINT)");
+        out.println("   4  TIMEOUT or PROMPT_NOT_SHOWN");
+        out.println("  10  Native library verification or loading failure (SHA-256, ACL, path, ABI)");
     }
 
     private record KeySpec(Profile profile, Path pemFile) {}
@@ -358,7 +381,6 @@ public final class PylorosConsoleDemo {
         final List<KeySpec> keySpecs = new ArrayList<>();
         final Set<Profile> allowedProfiles = EnumSet.noneOf(Profile.class);
         int timeoutMs;
-        boolean allowEarlyResponse;
         boolean demo;
         String demoScenario = "verified";
 
@@ -372,7 +394,6 @@ public final class PylorosConsoleDemo {
                         return o;
                     }
                     case "--demo" -> o.demo = true;
-                    case "--allow-early-response" -> o.allowEarlyResponse = true;
                     case "--library-dir" -> o.libraryDir = Path.of(nextValue(args, ++i, arg));
                     case "--library" -> o.library = Path.of(nextValue(args, ++i, arg));
                     case "--bridge" -> o.bridge = Path.of(nextValue(args, ++i, arg));
@@ -421,7 +442,7 @@ public final class PylorosConsoleDemo {
             if (libraryDir != null) {
                 String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
                 boolean win = os.startsWith("windows");
-                boolean mac = os.contains("mac");
+                boolean mac = os.startsWith("mac") || os.startsWith("darwin");
                 library = libraryDir.resolve(
                         win ? "pyloros.dll" : (mac ? "libpyloros.dylib" : "libpyloros.so"));
                 bridge = libraryDir.resolve(
@@ -439,10 +460,6 @@ public final class PylorosConsoleDemo {
                 if (config != null || !keySpecs.isEmpty()) {
                     throw new IllegalArgumentException(
                             "--demo cannot be combined with --config or --key");
-                }
-                if (allowEarlyResponse) {
-                    throw new IllegalArgumentException(
-                            "--allow-early-response cannot be used with --demo");
                 }
                 DemoSimulation.Scenario.parse(demoScenario);
                 return;

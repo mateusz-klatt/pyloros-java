@@ -21,9 +21,12 @@ All files under `examples/` stay strictly outside the published `pyloros` SDK JA
    protocol v3 reader stub with throwaway EC P-256 certificates and synthetic
    token keys generated per run inside a private temporary directory (`0700` on
    POSIX; protected SID-only DACL on Windows) that is deleted unconditionally on
-   exit. Every prompt and result line is explicitly labeled
-   `[SIMULATION / DEMO — NO HARDWARE]`. `--demo` cannot be combined with
-   `--config` or `--key`.
+   exit (including when interrupted via `Ctrl-C` / `SIGINT`, coordinated with a
+   bounded `CountDownLatch` shutdown hook without `sun.misc.Signal`). Every
+   prompt and decision line is explicitly labeled
+   `[SIMULATION / DEMO — NO HARDWARE]`. `--demo` follows the standard production
+   acknowledgement policy (`102 Processing` -> prompt display & ACK -> `~1 s`
+   delay -> `200 OK` / `403`) and cannot be combined with `--config` or `--key`.
 
 ## Prerequisites
 
@@ -37,22 +40,23 @@ All files under `examples/` stay strictly outside the published `pyloros` SDK JA
    - **Linux / macOS**: the directory and every ancestor directory up to `/` must
      be owned by `root` or the current user and not writable by group or others
      (do not place libraries directly in `/tmp` `1777`).
-   - **Windows**: the directory, both DLLs, and every ancestor directory up to
-     the volume root (`C:\`) must be owned by the current user, `SYSTEM`,
-     `Administrators`, or `TrustedInstaller`, with no write/modify/delete/DAC
+   - **Windows**: both DLLs must reside on a **directly mounted local disk**
+     (never a UNC share, mapped network drive, `subst` alias, or untrusted
+     junction); both DLLs, the directory, and every ancestor directory up to the
+     volume root (`C:\`) must be owned by the current user, `SYSTEM`,
+     `Administrators`, or `TrustedInstaller`, with no write/add-file/delete/DAC/owner
      rights granted to any other SID.
 
-## Build the SDK JAR and JNI Bridge
+## Build the SDK JAR, Example Classes, and JNI Bridge
 
 From the `pyloros-java` repository root:
 
 ### Linux / macOS
 
 ```sh
-# Install the SDK JAR locally (skipping tests if you have not built the mock yet)
-mvn -B install -DskipTests
+mvn -B -q install -DskipTests
+mvn -B -q -f examples/pom.xml compile
 
-# Build the JNI bridge against a real libpyloros.so / libpyloros.dylib into a protected directory
 mkdir -p "$HOME/.local/lib/pyloros-java"
 chmod 700 "$HOME/.local/lib/pyloros-java"
 cmake -S native -B build/real -DCMAKE_BUILD_TYPE=Release \
@@ -60,11 +64,7 @@ cmake -S native -B build/real -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/real
 cp build/real/libpyloros* "$HOME/.local/lib/pyloros-java/"
 chmod 500 "$HOME/.local/lib/pyloros-java"/libpyloros*
-```
 
-Compute the trusted SHA-256 digests once from your verified build:
-
-```sh
 # Linux
 sha256sum "$HOME/.local/lib/pyloros-java"/libpyloros*
 # macOS
@@ -74,7 +74,8 @@ shasum -a 256 "$HOME/.local/lib/pyloros-java"/libpyloros*
 ### Windows (PowerShell, x64 Native Tools environment)
 
 ```powershell
-mvn -B install -DskipTests
+mvn -B -q install -DskipTests
+mvn -B -q -f examples\pom.xml compile
 
 $LibDir = "$HOME\pyloros-java-native"
 New-Item -ItemType Directory -Force -Path $LibDir | Out-Null
@@ -93,57 +94,72 @@ Get-FileHash "$LibDir\pyloros.dll", "$LibDir\pyloros_jni.dll" -Algorithm SHA256
 
 ## Run Without Hardware (`--demo`)
 
-### Linux / macOS
+### Linux / macOS (`:` classpath separator)
 
 ```sh
-mvn -f examples/pom.xml -q compile exec:java \
-  -Dexec.args="--library-dir $HOME/.local/lib/pyloros-java \
-               --library-sha256 <LIB_SHA256> \
-               --bridge-sha256 <JNI_SHA256> \
-               --demo --demo-scenario verified"
+java -cp "target/pyloros-0.1.0-SNAPSHOT.jar:examples/target/classes" \
+  ie.klatt.pyloros.example.PylorosConsoleDemo \
+  --library-dir "$HOME/.local/lib/pyloros-java" \
+  --library-sha256 "<LIB_SHA256>" \
+  --bridge-sha256 "<JNI_SHA256>" \
+  --demo --demo-scenario verified
 ```
 
-Try other simulated scenarios (`rejected`, `not-verified`, `timeout`, `cancel`)
-to inspect each distinct message and exit code:
+Other simulated scenarios (`rejected`, `not-verified`, `timeout`, `cancel`):
 
 ```sh
-mvn -f examples/pom.xml -q compile exec:java \
-  -Dexec.args="--library-dir $HOME/.local/lib/pyloros-java \
-               --library-sha256 <LIB_SHA256> \
-               --bridge-sha256 <JNI_SHA256> \
-               --demo --demo-scenario rejected"
+java -cp "target/pyloros-0.1.0-SNAPSHOT.jar:examples/target/classes" \
+  ie.klatt.pyloros.example.PylorosConsoleDemo \
+  --library-dir "$HOME/.local/lib/pyloros-java" \
+  --library-sha256 "<LIB_SHA256>" \
+  --bridge-sha256 "<JNI_SHA256>" \
+  --demo --demo-scenario cancel
 ```
 
-### Windows (PowerShell)
+### Windows (PowerShell — note `;` classpath separator)
 
 ```powershell
-mvn -f examples\pom.xml -q compile exec:java `
-  "-Dexec.args=--library-dir $LibDir --library-sha256 <DLL_SHA256> --bridge-sha256 <JNI_SHA256> --demo --demo-scenario verified"
+java -cp "target\pyloros-0.1.0-SNAPSHOT.jar;examples\target\classes" `
+  ie.klatt.pyloros.example.PylorosConsoleDemo `
+  --library-dir $LibDir `
+  --library-sha256 "<DLL_SHA256>" `
+  --bridge-sha256 "<JNI_SHA256>" `
+  --demo --demo-scenario verified
 ```
 
 ## Run Against a Live `pylorosctl serve-proxy` (Real Hardware)
 
-Ensure `pylorosctl serve-proxy` (with protocol v3 enabled) is running on the
-reader host and your `remote.conf` points to it with mTLS 1.3 credentials.
+Ensure `pylorosctl serve-proxy` (with protocol v3 support) is running on the
+reader host and your `remote.conf` points to it with mTLS 1.3 credentials and a
+client `timeout_ms` (e.g. `timeout_ms = 22000`) slightly above the proxy's
+15 s presentation window so proxy status codes are never masked by an equal
+client timeout. Omit `--timeout-ms` on the CLI to use `timeout_ms` from
+`remote.conf`:
 
 ### Linux / macOS
 
 ```sh
-mvn -f examples/pom.xml -q compile exec:java \
-  -Dexec.args="--library-dir $HOME/.local/lib/pyloros-java \
-               --library-sha256 <LIB_SHA256> \
-               --bridge-sha256 <JNI_SHA256> \
-               --config /etc/pyloros/remote.conf \
-               --account session-4f92a1 \
-               --key piv-p256:/etc/pyloros/keys/alice-piv.pem \
-               --timeout-ms 15000"
+java -cp "target/pyloros-0.1.0-SNAPSHOT.jar:examples/target/classes" \
+  ie.klatt.pyloros.example.PylorosConsoleDemo \
+  --library-dir "$HOME/.local/lib/pyloros-java" \
+  --library-sha256 "<LIB_SHA256>" \
+  --bridge-sha256 "<JNI_SHA256>" \
+  --config /etc/pyloros/remote.conf \
+  --account session-4f92a1 \
+  --key piv-p256:/etc/pyloros/keys/alice-piv.pem
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-mvn -f examples\pom.xml -q compile exec:java `
-  "-Dexec.args=--library-dir $LibDir --library-sha256 <DLL_SHA256> --bridge-sha256 <JNI_SHA256> --config C:\ProgramData\Pyloros\remote.conf --account session-4f92a1 --key piv-p256:C:\ProgramData\Pyloros\keys\alice-piv.pem --timeout-ms 15000"
+java -cp "target\pyloros-0.1.0-SNAPSHOT.jar;examples\target\classes" `
+  ie.klatt.pyloros.example.PylorosConsoleDemo `
+  --library-dir $LibDir `
+  --library-sha256 "<DLL_SHA256>" `
+  --bridge-sha256 "<JNI_SHA256>" `
+  --config C:\ProgramData\Pyloros\remote.conf `
+  --account session-4f92a1 `
+  --key piv-p256:C:\ProgramData\Pyloros\keys\alice-piv.pem
 ```
 
 > **EMV note (`mastercard-cda`, `visa-fdda`)**: EMV profiles are disabled by
@@ -153,17 +169,20 @@ mvn -f examples\pom.xml -q compile exec:java `
 > persistent per-account failed-attempt lockout (see `SECURITY.md` in core
 > `pyloros`).
 
-## Exit Codes
+## Exit Codes (Shared Across `pyloros-java` and `pyloros-dotnet` Demos)
 
 | Exit Code | Meaning |
 | --- | --- |
-| `0` | `VERIFIED` — possession factor verified against an enrolled key |
-| `2` | CLI usage / invalid argument error |
-| `3` | `REJECTED` — operator explicitly rejected the request at the reader |
-| `4` | `NOT_VERIFIED` — signature did not verify against any enrolled key |
-| `5` | `TIMEOUT` — attempt timed out waiting for token/operator |
-| `6` | `CANCELLED` — cancelled locally (e.g. `Ctrl-C` or thread interrupt) |
-| `7` | `EARLY_RESPONSE` — response arrived before prompt display ACK (denied unless `--allow-early-response` is passed) |
-| `8` | Policy refusal (`HOST_DENIED`, `PROFILE_DENIED`) or prompt display failure (`PROMPT_NOT_SHOWN`, `DISPLAY_FAILED`) |
-| `9` | Reader, signing, network, TLS, protocol, or contract failure (`BUSY`, `UNAVAILABLE`, `SIGNING_FAILED`, `UNREACHABLE`, `TLS_ERROR`, `PROTOCOL_MISMATCH`, `PROTOCOL_ERROR`, `REMOTE_ERROR`, `INTERNAL_ERROR`, `CONTRACT_ERROR`) |
-| `10` | Native library verification/load failure or client setup error (`PylorosException`, `SecurityException`, `UnsatisfiedLinkError`, `IOException`) |
+| `0` | `VERIFIED` — possession factor verified against an enrolled key (also `--help`) |
+| `1` | CLI usage, configuration, display (`DISPLAY_FAILED`), reader, transport, TLS, protocol, or internal error |
+| `2` | Authentication denied (`REJECTED`, `NOT_VERIFIED`, `HOST_DENIED`, `PROFILE_DENIED`, `EARLY_RESPONSE`) |
+| `3` | `CANCELLED` — cancelled programmatically (thread interrupt or `--demo-scenario cancel`) |
+| `4` | `TIMEOUT` or `PROMPT_NOT_SHOWN` |
+| `10` | Native library verification or loading failure (SHA-256 mismatch, ACL/owner, path, or ABI mismatch) |
+
+> **Signal interruption (`Ctrl-C` / `SIGINT`)**: Pressing `Ctrl-C` invokes the
+> JVM shutdown hook, which interrupts the active attempt (`pyloros_attempt_cancel`),
+> prints `CANCELLED:` to `stderr`, and waits on a bounded `CountDownLatch` until
+> the client and any temporary `--demo` directory (`pyloros-demo-sim-*`) are
+> deleted before letting the JVM exit with the platform signal exit status
+> (typically `130` on Linux and macOS).
