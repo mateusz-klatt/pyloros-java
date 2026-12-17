@@ -5,6 +5,53 @@ Releases use the `release` Maven profile in `pom.xml` together with the manual
 (`mvn verify` / `./run-tests.sh`) does not activate signing or Central Portal
 deployment.
 
+## Choose a run
+
+| dry_run | reader_only | What runs | Protected environment |
+|---|---|---|---|
+| true | either | Loopback approval checks, disposable GPG signing and an artifact bundle | None |
+| false | true | Loopback checks followed by one live PIV attempt, including for a SNAPSHOT | `hardware-test` |
+| false | false | Live PIV approval before signing and Central upload | `maven-central` |
+
+Both switches default to true. Use Actions → Release Maven Central → Run workflow.
+Run live checks from protected `master` and select the same commit in `ref`.
+The workflow rejects other revisions before requesting an environment.
+The simulation runs the packaged SDK, JNI and a pinned build of libpyloros
+against a temporary TLS 1.3 reader. It checks refusal paths as well as a valid
+PIV signature. A simulation result cannot authorize publication.
+
+## Physical approval
+
+Configure each live environment separately. Restrict it to the `master`
+branch, require an owner review and disable administrator bypass. Use a separate
+short-lived mTLS client per environment and a distinct proxy allowlist alias.
+Never upload the CA signing key or the proxy's private key.
+
+| Environment setting | Value |
+|---|---|
+| Secrets `PYLOROS_CA_CERT_PEM`, `PYLOROS_CLIENT_CERT_PEM`, `PYLOROS_CLIENT_KEY_PEM` | PEM trust anchor, enrolled client certificate and matching private key |
+| Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted PIV P-256 public key of the release operator |
+| Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
+| Variable `PYLOROS_PROMPT_RECIPIENT` | Public X25519 recipient from `age-keygen` on the operator's machine |
+| Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Access TCP hostname. Otherwise the runner connects directly to the configured server. |
+| Secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Required for Cloudflare Access. Use an Access service token only. |
+
+1. Keep the age identity on your workstation. Before approving the job, open
+   `age --decrypt -i <identity-file>` and the live Actions log. Check the
+   repository, exact commit and intended operation before granting access.
+2. Paste the entire armored age block from the hardware step into that terminal
+   without timestamps. End input with Ctrl+D on Unix. The reader name and
+   comparison code stay encrypted in public logs.
+3. Check both the reader name and code against Pyloros Tray before presenting
+   your token. If anything differs, reject the request. An early proof, a
+   display failure, cancellation or expiry blocks upload. Only PIV is enabled.
+   The workflow cannot enforce the separate password and lockout required for EMV.
+
+The client acknowledges output of the encrypted prompt. It cannot verify that
+the operator decrypted or compared it. Token possession is verified for a fresh
+session. The token does not sign the Maven bundle or commit. The publishing job
+builds the selected revision again and signs it with the release GPG key.
+
 ## One-time owner setup
 
 1. **Verify the `ie.klatt` namespace in Sonatype Central Portal**
@@ -35,8 +82,7 @@ deployment.
 
 3. **Configure the protected GitHub Environment `maven-central`**
    - In GitHub repository settings -> **Environments**, create `maven-central`.
-   - Require manual reviewer approval (repository owner) and restrict deployment
-     branches/tags to protected release refs (`master` / `v*` tags).
+   - Configure physical approval and the protection rules above.
    - Add the following 4 **Environment secrets** (do not store them as
      unscoped repository secrets):
      - `MAVEN_CENTRAL_USERNAME` — Central Portal User Token username
@@ -61,7 +107,7 @@ deployment.
 
 3. **Dispatch live Central Portal upload**
    - Dispatch **Release Maven Central** with `ref=<exact release commit SHA or tag>`,
-     `dry_run=false`, and `auto_publish=false` (recommended default so the
+     `dry_run=false`, `reader_only=false` and `auto_publish=false` (recommended default so the
      validated bundle can be inspected in Central Portal before final release).
    - Approve the `maven-central` GitHub Environment gate.
    - Inspect the validated deployment in Sonatype Central Portal and click

@@ -1,4 +1,5 @@
 name: Release Maven Central
+run-name: Maven gate · ${{ inputs.dry_run && 'Simulation' || inputs.reader_only && 'Reader check' || 'Central upload' }} · ${{ inputs.ref }}
 
 on:
   workflow_dispatch:
@@ -10,6 +11,11 @@ on:
         type: string
       dry_run:
         description: Dry run only (ephemeral GPG sign + local verify; never publishes to Maven Central)
+        required: true
+        default: true
+        type: boolean
+      reader_only:
+        description: With dry_run=false, verify a physical token without signing or publishing
         required: true
         default: true
         type: boolean
@@ -54,12 +60,17 @@ jobs:
         id: resolve
         env:
           REQUESTED_REF: ${{ inputs.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           version="$(python3 -c 'import xml.etree.ElementTree as ET; r=ET.parse("pom.xml").getroot(); print(r.findtext("{http://maven.apache.org/POM/4.0.0}version") or "")')"
-          if [[ -z "$version" ]]; then
-            echo "::error::Failed to read project version from pom.xml"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-SNAPSHOT)?$ ]]; then
+            echo "::error::Invalid project version"
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != true && ( "$GITHUB_REF" != refs/heads/master || "$GITHUB_REF_PROTECTED" != true || "$sha" != "$GITHUB_SHA" ) ]]; then
+            echo "::error::A live run requires the exact protected master dispatch commit"
             exit 1
           fi
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
@@ -70,7 +81,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
 
       - name: Run full contract tests, JaCoCo floors, and JarLicenseIT
         run: ./run-tests.sh
@@ -80,6 +90,21 @@ jobs:
           set -euo pipefail
           mvn -B -ntp -P release package -DskipTests -Dgpg.skip=true
           bash scripts/verify_release_artifacts.sh
+
+      - name: Check out pinned libpyloros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mateusz-klatt/pyloros
+          ref: fa23d2f03007bfdfe0dd1c8563451e67b52f2aea7cadcd3c54caf761ed8de394
+          path: build/core-source
+          persist-credentials: false
+
+      - name: Maven gate · verify PIV and refusal paths on a loopback reader
+        env:
+          PROJECT_VERSION: ${{ steps.resolve.outputs.project_version }}
+        run: |
+          bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev
+          bash scripts/prepare_maven_gate.sh smoke
 
       - name: Dry-run ephemeral GPG signing and signature verification
         if: ${{ inputs.dry_run }}
@@ -118,7 +143,14 @@ jobs:
             "target/pyloros-${PROJECT_VERSION}-javadoc.jar.asc" \
             "$stage_dir/"
           (cd "$stage_dir" && sha256sum * > checksums.txt)
-          cat "$stage_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '## Signed Maven bundle'
+            echo "Ephemeral GPG signatures verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
+            echo
+            echo '| File | SHA-256 |'
+            echo '|---|---|'
+            awk '{printf "| %s | `%s` |\n", $2, $1}' "$stage_dir/checksums.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload dry-run verified bundle
         if: ${{ inputs.dry_run }}
@@ -130,17 +162,18 @@ jobs:
           retention-days: 7
 
   publish-maven-central:
-    name: Sign and publish to Sonatype Central Portal
+    name: ${{ inputs.reader_only && 'PIV hardware check' || 'PIV approval and Central upload' }}
     needs: build-and-verify
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
-    environment: maven-central
+    environment: ${{ inputs.reader_only && 'hardware-test' || 'maven-central' }}
     permissions:
       contents: read
       id-token: write
       attestations: write
     steps:
       - name: Fail closed on SNAPSHOT version or missing release secrets
+        if: ${{ !inputs.reader_only }}
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
           HAS_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME != '' }}
@@ -167,9 +200,50 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+
+      - name: Check out pinned libpyloros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mateusz-klatt/pyloros
+          ref: fa23d2f03007bfdfe0dd1c8563451e67b52f2aea7cadcd3c54caf761ed8de394
+          path: build/core-source
+          persist-credentials: false
+
+      - name: Build verified SDK and production approval client
+        id: gate
+        env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          PYLOROS_TUNNEL_HOST: ${{ vars.PYLOROS_TUNNEL_HOST }}
+        run: |
+          bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev age iproute2
+          ./run-tests.sh
+          bash scripts/prepare_maven_gate.sh live
+
+      - name: Require fresh hardware approval over mutual TLS
+        id: approval
+        timeout-minutes: 2
+        env:
+          GATE_DIR: ${{ steps.gate.outputs.dir }}
+          LIB_SHA: ${{ steps.gate.outputs.lib }}
+          JNI_SHA: ${{ steps.gate.outputs.jni }}
+          PYLOROS_SERVER_DNS: ${{ vars.PYLOROS_SERVER_DNS }}
+          PYLOROS_PORT: ${{ vars.PYLOROS_PORT }}
+          PYLOROS_TUNNEL_HOST: ${{ vars.PYLOROS_TUNNEL_HOST }}
+          PYLOROS_PROMPT_RECIPIENT: ${{ vars.PYLOROS_PROMPT_RECIPIENT }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.TUNNEL_SERVICE_TOKEN_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.TUNNEL_SERVICE_TOKEN_SECRET }}
+          PYLOROS_CA_CERT_PEM: ${{ secrets.PYLOROS_CA_CERT_PEM }}
+          PYLOROS_CLIENT_CERT_PEM: ${{ secrets.PYLOROS_CLIENT_CERT_PEM }}
+          PYLOROS_CLIENT_KEY_PEM: ${{ secrets.PYLOROS_CLIENT_KEY_PEM }}
+          PYLOROS_PIV_PUBLIC_KEY_PEM: ${{ secrets.PYLOROS_PIV_PUBLIC_KEY_PEM }}
+        run: |
+          trap 'rm -rf -- "$GATE_DIR"' EXIT
+          bash scripts/approve_maven_release.sh
+          echo '## Pyloros · Physical PIV approval verified over mTLS' >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit \`$GITHUB_SHA\` · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
+        if: ${{ success() && !inputs.reader_only && steps.approval.outcome == 'success' }}
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
@@ -179,8 +253,6 @@ jobs:
           AUTO_PUBLISH: ${{ inputs.auto_publish }}
         run: |
           set -euo pipefail
-          ./run-tests.sh
-
           gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-release.XXXXXX")"
           settings_file="$(mktemp "${RUNNER_TEMP}/pyloros-m2-settings.XXXXXX.xml")"
           chmod 700 "$gpg_home"
@@ -236,6 +308,7 @@ jobs:
           cat "$RUNNER_TEMP/maven-release-checksums.txt" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Attest build provenance for published Maven artifacts
+        if: ${{ !inputs.reader_only }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -245,6 +318,7 @@ jobs:
             target/pyloros-${{ needs.build-and-verify.outputs.project_version }}-javadoc.jar
 
       - name: Upload release checksums manifest
+        if: ${{ !inputs.reader_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maven-release-checksums-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
