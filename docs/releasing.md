@@ -38,7 +38,11 @@ Never upload the CA signing key or the proxy's private key.
 | Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
 | Variable `PYLOROS_PROMPT_RECIPIENT` | Public X25519 recipient from `age-keygen` on the operator's machine |
 | Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Access TCP hostname. Otherwise the runner connects directly to the configured server. |
-| Secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Required for Cloudflare Access. Use an Access service token only. |
+| Secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Required for Cloudflare Access and every production tunnel. Only a reader-only test on a route without Access can omit both. A partial pair is rejected. |
+
+Pyloros still enforces mTLS, the configured server identity, the client certificate
+allowlist and a verified PIV proof on every route. The reader check never
+changes Cloudflare policy or retries a failed Access login without credentials.
 
 1. Keep the age identity on your workstation. Before approving the job, open
    `age --decrypt -i <identity-file>` and the live Actions log. Check the
