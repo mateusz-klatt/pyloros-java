@@ -37,12 +37,13 @@ host=$PYLOROS_SERVER_DNS
 header="$host:$port"
 if [[ -n ${PYLOROS_TUNNEL_HOST:-} ]]; then
     [[ "$PYLOROS_TUNNEL_HOST" =~ $dns ]]
-    # A reader-only pilot can use a TCP route with Pyloros mTLS and no
-    # Cloudflare Access application. Never fall back from a partial pair.
-    if [[ ${READER_ONLY:-false} == true && -z ${TUNNEL_SERVICE_TOKEN_ID:-} && -z ${TUNNEL_SERVICE_TOKEN_SECRET:-} ]]; then
-        unset TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET
-    else
+    # Cloudflare Access is optional: Pyloros mTLS, the server identity and a
+    # fresh token proof protect every route. Use both credentials or neither;
+    # never fall back from a partial pair.
+    if [[ -n ${TUNNEL_SERVICE_TOKEN_ID:-} || -n ${TUNNEL_SERVICE_TOKEN_SECRET:-} ]]; then
         : "${TUNNEL_SERVICE_TOKEN_ID:?}" "${TUNNEL_SERVICE_TOKEN_SECRET:?}"
+    else
+        unset TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET
     fi
     host=127.0.0.1
     port=18443

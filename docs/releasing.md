@@ -39,7 +39,7 @@ Never upload the CA signing key or the proxy's private key.
 | Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
 | Variable `PYLOROS_PROMPT_RECIPIENT` | Public X25519 recipient from `age-keygen` on the operator's machine |
 | Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Access TCP hostname. Otherwise the runner connects directly to the configured server. |
-| Secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Required for Cloudflare Access and every production tunnel. Only a reader-only test on a route without Access can omit both. A partial pair is rejected. |
+| Optional secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Cloudflare Access service token. Set both when the route has an Access application, or neither on a raw TCP route. A partial pair is rejected. |
 
 Pyloros still enforces mTLS, the configured server identity, the client certificate
 allowlist and a verified PIV proof on every route. The reader check never
