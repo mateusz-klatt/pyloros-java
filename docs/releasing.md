@@ -56,6 +56,30 @@ changes Cloudflare policy or retries a failed Access login without credentials.
    display failure, cancellation or expiry blocks upload. Only PIV is enabled.
    The workflow cannot enforce the separate password and lockout required for EMV.
 
+### What the approval looks like
+
+A physical reader check (`dry_run=false`, `reader_only=true`) from protected
+`master`. Identifying host names are blacked out in the images. The comparison
+code is single-use.
+
+1. The run waits for an owner review of the `hardware-test` environment.
+
+   ![Pending review of the hardware-test environment](images/gh-review-pending.png)
+
+2. After approval, the hardware step prints the prompt as an armored age block.
+   The reader name and comparison code stay encrypted in the public log.
+
+   ![Hardware step with the encrypted prompt](images/gh-hardware-step.png)
+
+3. Pyloros Tray shows the same comparison code. Compare it with the decrypted
+   prompt, then present the token to the reader.
+
+   ![Pyloros Tray approval dialog with the comparison code](images/tray-approval.png)
+
+4. The run ends only after a verified PIV proof for that attempt.
+
+   ![Run summary after a verified PIV approval](images/gh-run-summary.png)
+
 The client acknowledges output of the encrypted prompt. It cannot verify that
 the operator decrypted or compared it. Token possession is verified for a fresh
 session. The token does not sign the Maven bundle or commit. The publishing job
