@@ -36,8 +36,9 @@ Never upload the CA signing key or the proxy's private key.
 | Secrets `PYLOROS_CA_CERT_PEM`, `PYLOROS_CLIENT_CERT_PEM`, `PYLOROS_CLIENT_KEY_PEM` | PEM trust anchor, enrolled client certificate and matching private key |
 | Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted PIV P-256 public key of the release operator |
 | Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEY_PEM` | Card public key for `token_profile=mastercard-cda`. Leave unset to allow PIV only. |
-| Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
-| Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Tunnel TCP hostname. Otherwise the runner connects directly to the configured server. |
+| Secret `PYLOROS_SERVER_DNS` | Proxy certificate DNS SAN |
+| Optional variable `PYLOROS_PORT` | Port for the Host header (default 8443) |
+| Optional secret `PYLOROS_TUNNEL_HOST` | Cloudflare Tunnel TCP hostname. Otherwise the runner connects directly to the configured server. |
 | Optional secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Cloudflare Access service token. Set both when the route has an Access application, or neither on a raw TCP route. A partial pair is rejected. |
 
 Pyloros still enforces mTLS, the configured server identity, the client certificate
@@ -47,8 +48,10 @@ Without an Access application, anyone who knows the hostname can reach the proxy
 TLS endpoint before authentication and occupy its connection slots. That can block a
 release but cannot approve one. Access can be added later by setting both secrets.
 
-The three `PYLOROS_*` variables above are not masked: GitHub Actions prints them in
-the log of every live run. Do not treat the host names as secret.
+GitHub Actions masks secrets in the log, but prints variables in full. The workflow
+uses a variable with the same name when a host name secret is missing, so delete the
+variables after you add the secrets. Logs of earlier live runs already contain the host
+names: masking reduces exposure and does not protect the reader.
 
 The comparison code is printed in the Actions log, so anyone who can read the log
 can see it. It is not a credential: it ties the request in the log to the request

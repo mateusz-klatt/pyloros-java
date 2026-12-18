@@ -241,7 +241,7 @@ jobs:
         id: gate
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
-          PYLOROS_TUNNEL_HOST: ${{ vars.PYLOROS_TUNNEL_HOST }}
+          PYLOROS_TUNNEL_HOST: ${{ secrets.PYLOROS_TUNNEL_HOST || vars.PYLOROS_TUNNEL_HOST }}
         run: |
           bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev iproute2
           ./run-tests.sh
@@ -258,9 +258,9 @@ jobs:
           GATE_DIR: ${{ steps.gate.outputs.dir }}
           LIB_SHA: ${{ steps.gate.outputs.lib }}
           JNI_SHA: ${{ steps.gate.outputs.jni }}
-          PYLOROS_SERVER_DNS: ${{ vars.PYLOROS_SERVER_DNS }}
+          PYLOROS_SERVER_DNS: ${{ secrets.PYLOROS_SERVER_DNS || vars.PYLOROS_SERVER_DNS }}
           PYLOROS_PORT: ${{ vars.PYLOROS_PORT }}
-          PYLOROS_TUNNEL_HOST: ${{ vars.PYLOROS_TUNNEL_HOST }}
+          PYLOROS_TUNNEL_HOST: ${{ secrets.PYLOROS_TUNNEL_HOST || vars.PYLOROS_TUNNEL_HOST }}
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.TUNNEL_SERVICE_TOKEN_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.TUNNEL_SERVICE_TOKEN_SECRET }}
           PYLOROS_CA_CERT_PEM: ${{ secrets.PYLOROS_CA_CERT_PEM }}
