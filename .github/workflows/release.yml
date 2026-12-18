@@ -99,15 +99,6 @@ jobs:
             echo "::error::Refusing to publish SNAPSHOT version ($version) to Maven Central"
             exit 1
           fi
-          # The GitHub release creates this tag at the end. ls-remote returns 2 when it is absent.
-          if [[ "$PUBLISH" == true ]]; then
-            status=0
-            git ls-remote --exit-code origin "refs/tags/v$version" || status=$?
-            if [[ "$status" != 2 ]]; then
-              echo "::error::Tag v$version already exists or could not be checked"
-              exit 1
-            fi
-          fi
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "project_version=$version" >> "$GITHUB_OUTPUT"
           echo "Resolved ref $REQUESTED_REF -> $sha (version $version)"
@@ -140,6 +131,29 @@ jobs:
         run: |
           bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev
           bash scripts/prepare_maven_gate.sh smoke
+
+  # A separate job, because drafts are visible only with write access.
+  check-release:
+    name: Check that the version has no GitHub release
+    needs: build-and-verify
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Refuse an existing tag, release or draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build-and-verify.outputs.project_version }}
+        run: |
+          set -euo pipefail
+          tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq "refs/tags/$TAG" <<<"$tags" || grep -Fxq "$TAG" <<<"$releases"; then
+            echo "::error::$TAG already has a tag, a release or a draft"
+            exit 1
+          fi
 
   natives:
     name: Build the bridges
@@ -295,7 +309,7 @@ jobs:
   # secrets. They run no Maven, no tests and no downloaded scripts.
   sign-macos:
     name: Sign and notarize the macOS bridges
-    needs: [build-and-verify, natives]
+    needs: [build-and-verify, check-release, natives]
     if: ${{ !inputs.dry_run && !inputs.reader_only }}
     runs-on: macos-15
     environment: release
@@ -415,7 +429,7 @@ jobs:
 
   sign-windows:
     name: Sign the Windows bridge with Certum Authenticode
-    needs: [build-and-verify, natives, signer]
+    needs: [build-and-verify, check-release, natives, signer]
     if: ${{ !inputs.dry_run && !inputs.reader_only }}
     runs-on: ubuntu-24.04
     environment: release

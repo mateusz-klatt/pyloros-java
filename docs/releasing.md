@@ -192,7 +192,7 @@ builds the selected revision again and signs it with the release GPG key.
      version (the live publish job refuses `-SNAPSHOT` versions fail-closed).
    - Confirm `CI` (`test (ubuntu-24.04)`, `test (macos-15)`, `sonar`) is green
      on the exact release commit. Do not create the tag: a live run refuses a
-     version that already has one.
+     version that already has a tag, a release or a draft.
 
 3. **Dispatch live Central Portal upload**
    - Dispatch **Release Maven Central** with `ref=<exact release commit SHA>`,
