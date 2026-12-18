@@ -116,6 +116,21 @@ jobs:
           mvn -B -ntp -P release verify -DskipTests -DskipITs
           bash scripts/verify_release_artifacts.sh --verify-signatures
 
+      # Last, because it leaves digests of placeholder files in target/classes.
+      - name: Package and verify the natives JARs with placeholder libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test_natives_jars.py
+          input="$RUNNER_TEMP/natives-input"
+          PYTHONPATH=scripts python3 -B -c 'import pathlib, sys, test_natives_jars; test_natives_jars.write_input(pathlib.Path(sys.argv[1]))' "$input"
+          python3 -B scripts/natives_jars.py stage "$input" build/natives
+          mvn -B -ntp -P natives package -DskipTests
+          name="$(basename "$(ls target/pyloros-*-natives-linux-x86_64.jar)" -natives-linux-x86_64.jar)"
+          python3 -B scripts/natives_jars.py verify target "$name"
+          bash scripts/verify_release_artifacts.sh
+
   test-windows:
     name: test (windows-2022)
     runs-on: windows-2022
