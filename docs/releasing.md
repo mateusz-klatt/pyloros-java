@@ -10,8 +10,8 @@ deployment.
 | dry_run | reader_only | What runs | Protected environment |
 |---|---|---|---|
 | true | either | Loopback approval checks, disposable GPG signing and an artifact bundle | None |
-| false | true | Loopback checks followed by one live PIV attempt, including for a SNAPSHOT | `hardware-test` |
-| false | false | Live PIV approval before signing and Central upload | `maven-central` |
+| false | true | Loopback checks followed by one live token attempt, including for a SNAPSHOT | `hardware-test` |
+| false | false | Live token approval before signing and Central upload | `maven-central` |
 
 Both switches default to true. Use Actions → Release Maven Central → Run workflow.
 For a protected review rehearsal on `master`, also select `review_dry_run`.
@@ -37,12 +37,19 @@ Never upload the CA signing key or the proxy's private key.
 | Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted PIV P-256 public key of the release operator |
 | Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEY_PEM` | Card public key for `token_profile=mastercard-cda`. Leave unset to allow PIV only. |
 | Variables `PYLOROS_SERVER_DNS`, `PYLOROS_PORT` | Proxy certificate DNS SAN and port for the Host header (default 8443) |
-| Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Access TCP hostname. Otherwise the runner connects directly to the configured server. |
+| Optional variable `PYLOROS_TUNNEL_HOST` | Cloudflare Tunnel TCP hostname. Otherwise the runner connects directly to the configured server. |
 | Optional secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Cloudflare Access service token. Set both when the route has an Access application, or neither on a raw TCP route. A partial pair is rejected. |
 
 Pyloros still enforces mTLS, the configured server identity, the client certificate
-allowlist and a verified PIV proof on every route. The reader check never
+allowlist and a verified token proof on every route. The reader check never
 changes Cloudflare policy or retries a failed Access login without credentials.
+Without an Access application, anyone who knows the hostname can reach the proxy's
+TLS endpoint before authentication. Access can be added later by setting both secrets.
+
+The comparison code is printed in the Actions log, so anyone who can read the log
+can see it. It is not a credential: it ties the request in the log to the request
+on the reader's screen and cannot approve anything without the token. Only present
+the token when the code, operation and commit all match a run you approved.
 
 1. Before approving the job, open the live Actions log and check the
    repository, exact commit and intended operation before granting access.
@@ -74,7 +81,7 @@ code is single-use.
 
 3. Pyloros Tray shows the same comparison code. Compare it with the Actions
    log, then present the token to the reader.
-4. The run ends only after a verified PIV proof for that attempt.
+4. The run ends only after a verified token proof for that attempt.
 
    ![Run summary after a verified PIV approval](images/gh-run-summary.png)
 
