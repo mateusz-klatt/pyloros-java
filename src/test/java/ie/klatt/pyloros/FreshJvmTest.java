@@ -24,6 +24,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 class FreshJvmTest {
     static String run(String mode, String abi, String... extraArgs)
             throws IOException, InterruptedException {
+        return runWith(System.getProperty("java.class.path"), mode, abi, extraArgs);
+    }
+
+    static String runWith(String classPath, String mode, String abi, String... extraArgs)
+            throws IOException, InterruptedException {
         Path java = Path.of(System.getProperty("java.home"), "bin",
                 TestNatives.windows() ? "java.exe" : "java");
         List<String> cmd = new ArrayList<>();
@@ -42,7 +47,7 @@ class FreshJvmTest {
                 .forEach(cmd::add);
         cmd.addAll(List.of(
                 "-Dpyloros.test.nativeDir=" + TestNatives.dir(),
-                "-cp", System.getProperty("java.class.path"),
+                "-cp", classPath,
                 FreshJvmProbe.class.getName(), mode));
         cmd.addAll(List.of(extraArgs));
         ProcessBuilder pb = new ProcessBuilder(cmd);
