@@ -12,7 +12,13 @@ import re
 import subprocess
 import sys
 
-LINUX_LIBRARIES = {"libpyloros.so", "libc.so.6"}
+from natives_jars import binary_platform
+
+# On aarch64, glibc keeps the stack protector's guard value in the dynamic loader.
+LINUX_LIBRARIES = {
+    "linux-x86_64": {"libpyloros.so", "libc.so.6"},
+    "linux-aarch64": {"libpyloros.so", "libc.so.6", "ld-linux-aarch64.so.1"},
+}
 MACOS_LIBRARIES = {"@rpath/libpyloros.dylib", "/usr/lib/libSystem.B.dylib"}
 
 
@@ -21,11 +27,13 @@ def require(what: str, actual: list[str], expected: set[str]) -> None:
         raise ValueError(f"{what}: found {sorted(actual)}, expected {sorted(expected)}")
 
 
-def check_linux(symbols: str, dynamic: str) -> None:
-    """Check `nm -D --defined-only` and `readelf -dW`."""
+def check_linux(platform: str | None, symbols: str, dynamic: str) -> None:
+    """Check `nm -D --defined-only` and `readelf -dW`. The platform comes from the ELF header."""
+    if platform not in LINUX_LIBRARIES:
+        raise ValueError(f"Not a shared library for a supported Linux platform (found: {platform})")
     exports = [line.split()[-1].split("@")[0] for line in symbols.splitlines() if line.strip()]
     require("Exports", exports, {"JNI_OnLoad"})
-    require("Libraries", re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic), LINUX_LIBRARIES)
+    require("Libraries", re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic), LINUX_LIBRARIES[platform])
     require("Search paths", re.findall(r"\((?:RPATH|RUNPATH)\).*\[(.*)\]", dynamic), {"$ORIGIN"})
 
 
@@ -62,13 +70,15 @@ def main() -> None:
     parser.add_argument("bridge", type=Path)
     bridge = parser.parse_args().bridge
     try:
+        content = bridge.read_bytes()
         if sys.platform == "darwin":
             check_macos(run("nm", "-gU", str(bridge)), run("otool", "-l", str(bridge)))
         elif sys.platform == "linux":
-            check_linux(run("nm", "-D", "--defined-only", str(bridge)), run("readelf", "-dW", str(bridge)))
+            check_linux(binary_platform(content), run("nm", "-D", "--defined-only", str(bridge)),
+                        run("readelf", "-dW", str(bridge)))
         else:
             raise ValueError(f"Unsupported platform: {sys.platform}")
-        check_source_path(bridge.read_bytes(), Path(__file__).resolve().parent.parent)
+        check_source_path(content, Path(__file__).resolve().parent.parent)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"JNI bridge: {error}")
     print(f"Verified {bridge.name}")
