@@ -1,11 +1,11 @@
 name: Release Maven Central
-run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && format('Physical reader check · {0}', inputs.token_profile) || format('Maven Central upload · {0}', inputs.token_profile) }}
+run-name: Maven gate · ${{ inputs.dry_run && 'PIV simulation' || inputs.reader_only && format('Physical reader check · {0}', inputs.token_profile) || format('Maven Central {0} · {1}', inputs.auto_publish && 'upload and AUTO-PUBLISH' || 'upload', inputs.token_profile) }}
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit SHA or release tag to build and verify
+        description: Commit SHA or tag for a dry run; live runs accept only the current master commit
         required: true
         default: master
         type: string
@@ -24,7 +24,7 @@ on:
         default: true
         type: boolean
       token_profile:
-        description: Hardware token for approval (Mastercard CDA binds only 4 challenge bytes, see SECURITY.md)
+        description: Hardware token for approval (Mastercard CDA binds only 4 challenge bytes, see SECURITY.md in mateusz-klatt/pyloros)
         required: true
         default: piv-p256
         type: choice
