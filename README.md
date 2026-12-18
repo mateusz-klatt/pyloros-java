@@ -4,9 +4,22 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 (`include/pyloros/pyloros.h` in the core repository, frozen at SHA-256
 `3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`).
 
-**Status: early preview.** It runs only against a test double of libpyloros.
-Maven coordinates `ie.klatt.pyloros:pyloros:0.1.1`, Java package
-`ie.klatt.pyloros`. Nothing is released and nothing is published to Maven Central.
+**Status: early preview.** Version 0.1.1 is on
+[Maven Central](https://central.sonatype.com/artifact/ie.klatt.pyloros/pyloros/0.1.1):
+
+```xml
+<dependency>
+  <groupId>ie.klatt.pyloros</groupId>
+  <artifactId>pyloros</artifactId>
+  <version>0.1.1</version>
+</dependency>
+```
+
+**The JAR contains Java classes only.** It does not include libpyloros or the JNI
+bridge, and no prebuilt binaries of either are released yet. To use the SDK today,
+build both yourself: libpyloros from the core repository's 1.1.0 integration branch,
+and the bridge from `native/` in this repository
+(see [Against the real libpyloros](#against-the-real-libpyloros)).
 
 ## Layout
 
@@ -87,8 +100,9 @@ mvn verify -Preal-lib -Dpyloros.nativeDir="$PWD/build/real"
 
 The real library is copied next to the bridge as `libpyloros.so` (`libpyloros.dylib` on
 macOS). Its soname or install name must match that file name. The JaCoCo floors apply only
-to the test-double run. CI does not run the `real-lib` profile: run it by hand against a
-real build before relying on it.
+to the test-double run. On Linux, CI runs the `real-lib` profile and the console demo
+against a pinned build of libpyloros (`scripts/test_demo.sh`). On macOS, CI uses only the
+test double, and there is no Windows job yet.
 
 ## CI
 
@@ -104,8 +118,8 @@ hotspots. The Sonar job needs `SONAR_TOKEN` and a same-repository revision.
 Signed Maven Central publishing is configured behind the opt-in `-P release` Maven profile
 and the manual `.github/workflows/release.yml` workflow (`environment: maven-central`,
 default `dry_run=true`). See [docs/releasing.md](docs/releasing.md) for the owner setup
-steps (Central Portal DNS verification for `ie.klatt`, GPG keyserver upload, and the four
-required environment secrets).
+steps (Central Portal DNS verification for `ie.klatt`, GPG keyserver upload, and the
+environment secrets).
 
 ### Approving with a YubiKey
 
