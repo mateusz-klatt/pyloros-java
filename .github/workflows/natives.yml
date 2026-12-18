@@ -12,6 +12,19 @@ on:
         description: Commit to build
         required: true
         type: string
+    outputs:
+      linux-x86_64:
+        description: SHA-256 of the unsigned bridge
+        value: ${{ jobs.bridge.outputs.linux-x86_64 }}
+      linux-aarch64:
+        description: SHA-256 of the unsigned bridge
+        value: ${{ jobs.bridge.outputs.linux-aarch64 }}
+      macos-aarch64:
+        description: SHA-256 of the unsigned bridge
+        value: ${{ jobs.bridge.outputs.macos-aarch64 }}
+      windows-x86_64:
+        description: SHA-256 of the unsigned bridge
+        value: ${{ jobs.bridge.outputs.windows-x86_64 }}
 
 permissions:
   contents: read
@@ -61,6 +74,12 @@ jobs:
           - { platform: windows-x86_64, os: windows-2022, library: pyloros.dll, bridge: pyloros_jni.dll }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # Each matrix job sets only the output of its own platform.
+    outputs:
+      linux-x86_64: ${{ steps.build.outputs.linux-x86_64 }}
+      linux-aarch64: ${{ steps.build.outputs.linux-aarch64 }}
+      macos-aarch64: ${{ steps.build.outputs.macos-aarch64 }}
+      windows-x86_64: ${{ steps.build.outputs.windows-x86_64 }}
     defaults:
       run:
         shell: bash
@@ -84,7 +103,9 @@ jobs:
       # On Windows, ctest checks the exports and imports (verify_windows_bridge.cmake).
       # check_bridge.py does that on Linux and macOS, where the project has no ctest.
       - name: Build and check the bridge
+        id: build
         env:
+          PLATFORM: ${{ matrix.platform }}
           LIBRARY: build/core-libraries/${{ matrix.platform }}/${{ matrix.library }}
           BRIDGE: ${{ matrix.bridge }}
         run: |
@@ -104,6 +125,8 @@ jobs:
           cmp "$LIBRARY" "$directory/$(basename "$LIBRARY")"
           mkdir build/unsigned
           cp "$directory/$BRIDGE" build/unsigned/
+          digest="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "build/unsigned/$BRIDGE" | tr -d '\r')"
+          echo "$PLATFORM=$digest" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
