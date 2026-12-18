@@ -1,7 +1,8 @@
 # Before the first real package
 
 * Protected library directory contract: owner, parent chain and Windows ACLs.
-  POSIX checks exist in `NativeLibraries`; Windows ACL checks are not implemented.
+  POSIX checks are in `NativeLibraries`, Windows owner and DACL checks in
+  `native/jni/pyloros_win_loader.c`. `WindowsAclTest` covers the owner and DACL rules.
   The Windows loader rules below must hold before the first release that ships
   native libraries.
 * Inspect the installed artifacts for every RID (win-x64, linux-x64, linux-arm64,
