@@ -44,7 +44,11 @@ Pyloros still enforces mTLS, the configured server identity, the client certific
 allowlist and a verified token proof on every route. The reader check never
 changes Cloudflare policy or retries a failed Access login without credentials.
 Without an Access application, anyone who knows the hostname can reach the proxy's
-TLS endpoint before authentication. Access can be added later by setting both secrets.
+TLS endpoint before authentication and occupy its connection slots. That can block a
+release but cannot approve one. Access can be added later by setting both secrets.
+
+The three `PYLOROS_*` variables above are not masked: GitHub Actions prints them in
+the log of every live run. Do not treat the host names as secret.
 
 The comparison code is printed in the Actions log, so anyone who can read the log
 can see it. It is not a credential: it ties the request in the log to the request
@@ -54,8 +58,7 @@ the token when the code, operation and commit all match a run you approved.
 1. Before approving the job, open the live Actions log and check the
    repository, exact commit and intended operation before granting access.
 2. Check the printed operation, Maven coordinates, commit, run ID, attempt and
-   comparison code in the hardware step log (the reader DNS name is omitted from
-   public logs). Compare the code against Pyloros Tray before presenting
+   comparison code in the hardware step log. Compare the code against Pyloros Tray before presenting
    your token. If anything differs, reject the request. An early proof, a
    display failure, cancellation or expiry blocks upload. PIV is the default.
    `token_profile=mastercard-cda` is an explicit owner opt-in: a Mastercard CDA
@@ -75,7 +78,7 @@ code is single-use.
    ![Pending review of the hardware-test environment](images/gh-review-pending.png)
 
 2. After approval, the hardware step prints the release metadata and single-use
-   comparison code (without the reader DNS name).
+   comparison code.
 
    ![Hardware step prompt](images/gh-hardware-step.png)
 
