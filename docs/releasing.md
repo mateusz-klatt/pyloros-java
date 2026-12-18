@@ -191,16 +191,24 @@ builds the selected revision again and signs it with the release GPG key.
    - Bump `<version>` in `pom.xml` from `-SNAPSHOT` to the target semantic
      version (the live publish job refuses `-SNAPSHOT` versions fail-closed).
    - Confirm `CI` (`test (ubuntu-24.04)`, `test (macos-15)`, `sonar`) is green
-     on the exact release commit and tag it.
+     on the exact release commit. Do not create the tag: a live run refuses a
+     version that already has one.
 
 3. **Dispatch live Central Portal upload**
    - Dispatch **Release Maven Central** with `ref=<exact release commit SHA>`,
      `dry_run=false`, `reader_only=false` and `auto_publish=false` (recommended default so the
      validated bundle can be inspected in Central Portal before final release).
-   - Live runs accept only the current tip of `master`, so a tag works only while it
-     points there.
+   - Live runs accept only the current tip of `master`.
    - Check the run name before approving the `maven-central` environment. It says
      `AUTO-PUBLISH` when the run will publish without a manual step in Central Portal.
    - Inspect the validated deployment in Sonatype Central Portal and click
      **Publish** (or re-run with `auto_publish=true` if automated release is
      desired).
+
+4. **Publish the GitHub release**
+   - The last job leaves a draft release `v<version>` with the same files as on
+     Maven Central, their signatures and `checksums.txt`.
+   - Wait until Maven Central shows the version. Then review the draft and publish
+     it. GitHub creates the tag on the release commit at that moment.
+   - If only this job fails, use **Re-run failed jobs**. It does not publish to
+     Maven Central again. Delete an incomplete draft first.

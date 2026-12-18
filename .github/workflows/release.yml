@@ -99,6 +99,15 @@ jobs:
             echo "::error::Refusing to publish SNAPSHOT version ($version) to Maven Central"
             exit 1
           fi
+          # The GitHub release creates this tag at the end. ls-remote returns 2 when it is absent.
+          if [[ "$PUBLISH" == true ]]; then
+            status=0
+            git ls-remote --exit-code origin "refs/tags/v$version" || status=$?
+            if [[ "$status" != 2 ]]; then
+              echo "::error::Tag v$version already exists or could not be checked"
+              exit 1
+            fi
+          fi
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "project_version=$version" >> "$GITHUB_OUTPUT"
           echo "Resolved ref $REQUESTED_REF -> $sha (version $version)"
@@ -618,6 +627,9 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      checksums-sha256: ${{ steps.central.outputs.checksums-sha256 }}
     steps:
       - name: Fail closed on SNAPSHOT version or missing release secrets
         if: ${{ !inputs.reader_only }}
@@ -730,6 +742,7 @@ jobs:
           echo "Commit \`$GITHUB_SHA\` · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
+        id: central
         if: ${{ success() && !inputs.reader_only && steps.approval.outcome == 'success' }}
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
@@ -782,11 +795,12 @@ jobs:
 
           bash scripts/verify_release_artifacts.sh --natives --verify-signatures
           python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
-          (
-            cd target
-            sha256sum "pyloros-$PROJECT_VERSION".pom{,.asc} "pyloros-$PROJECT_VERSION"*.jar{,.asc}
-          ) > "$RUNNER_TEMP/maven-release-checksums.txt"
-          cat "$RUNNER_TEMP/maven-release-checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+          release="$RUNNER_TEMP/maven-release"
+          mkdir "$release"
+          cp "target/pyloros-$PROJECT_VERSION".pom{,.asc} "target/pyloros-$PROJECT_VERSION"*.jar{,.asc} "$release/"
+          (cd "$release" && sha256sum pyloros-* > checksums.txt)
+          cat "$release/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "checksums-sha256=$(sha256sum "$release/checksums.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance for published Maven artifacts
         if: ${{ !inputs.reader_only }}
@@ -796,12 +810,40 @@ jobs:
             target/pyloros-${{ needs.build-and-verify.outputs.project_version }}.pom
             target/pyloros-${{ needs.build-and-verify.outputs.project_version }}*.jar
 
-      - name: Upload release checksums manifest
+      - name: Upload the released files
+        id: upload
         if: ${{ !inputs.reader_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: maven-release-checksums-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/maven-release-checksums.txt
+          name: maven-release-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/maven-release
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+
+  github-release:
+    name: Create the draft GitHub release
+    needs: [build-and-verify, publish-maven-central]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish-maven-central.outputs.artifact-id }}
+          path: ${{ runner.temp }}/maven-release
+
+      - name: Check the files and upload them to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKSUMS_SHA256: ${{ needs.publish-maven-central.outputs.checksums-sha256 }}
+          VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          COMMIT: ${{ needs.build-and-verify.outputs.commit_sha }}
+        run: bash scripts/draft_github_release.sh "$RUNNER_TEMP/maven-release"
