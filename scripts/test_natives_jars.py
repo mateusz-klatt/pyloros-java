@@ -3,6 +3,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -103,6 +104,20 @@ class NativesJarsTest(unittest.TestCase):
         library.write_bytes(library.read_bytes() + b"changed")
         self.pack()
         self.assert_refused("do not match", self.verify)
+
+    def test_verify_refuses_repeated_entry(self):
+        self.stage()
+        for suffix, entry in (
+            ("", natives_jars.DIGESTS),
+            ("-natives-linux-x86_64", f"{natives_jars.PACKAGE}/natives/linux-x86_64/libpyloros.so"),
+        ):
+            with self.subTest(suffix=suffix):
+                self.pack()
+                with zipfile.ZipFile(self.target / f"{NAME}{suffix}.jar", "a") as jar, \
+                        warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    jar.writestr(entry, jar.read(entry))
+                self.assert_refused("Repeated entries", self.verify)
 
     def test_verify_refuses_extra_entry_and_missing_jar(self):
         self.stage()

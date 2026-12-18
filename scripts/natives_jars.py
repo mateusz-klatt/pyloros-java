@@ -83,8 +83,16 @@ def stage(source: Path, output: Path, repo: Path) -> None:
         (output / path).write_bytes(data)
 
 
+def require_unique_entries(jar: zipfile.ZipFile) -> None:
+    """Two entries with one name could be read differently by Java and by this script."""
+    names = jar.namelist()
+    if len(names) != len(set(names)):
+        raise ValueError(f"Repeated entries in {Path(jar.filename or '').name}")
+
+
 def verify(target: Path, name: str, repo: Path) -> None:
     with zipfile.ZipFile(target / f"{name}.jar") as jar:
+        require_unique_entries(jar)
         lines = jar.read(DIGESTS).decode("ascii").splitlines()
         if any(entry.startswith(f"{PACKAGE}/natives/") for entry in jar.namelist()):
             raise ValueError("The main JAR contains native libraries")
@@ -92,6 +100,7 @@ def verify(target: Path, name: str, repo: Path) -> None:
     actual = {}
     for platform, libraries in PLATFORMS.items():
         with zipfile.ZipFile(target / f"{name}-natives-{platform}.jar") as jar:
+            require_unique_entries(jar)
             folder = f"{PACKAGE}/natives/{platform}/"
             entries = {entry for entry in jar.namelist() if not entry.endswith("/")}
             wanted = {folder + library for library in libraries}
