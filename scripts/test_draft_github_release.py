@@ -12,6 +12,7 @@ set -euo pipefail
 case "$1 $2" in
   "api --paginate")
     if [[ "$*" == *assets* ]]; then
+      if [[ -n "${LATE:-}" && ! -e "$STORE.asked" ]]; then touch "$STORE.asked"; exit 0; fi
       for file in "$STORE"/*; do echo "sha256:$(shasum -a 256 "$file" | cut -d' ' -f1)  $(basename "$file")"; done
     else
       cat "$STORE.tags"
@@ -39,6 +40,9 @@ class DraftGitHubReleaseTest(unittest.TestCase):
         gh = self.root / "bin/gh"
         gh.write_text(GH)
         gh.chmod(0o755)
+        sleep = self.root / "bin/sleep"
+        sleep.write_text("#!/bin/sh\n")
+        sleep.chmod(0o755)
         (self.root / "store.tags").write_text("v0.1.1\nv1.2.0-rc.1\n")
         self.names = ["pyloros-1.2.0.jar", "pyloros-1.2.0.jar.asc", "pyloros-1.2.0.pom"]
         checksums = ""
@@ -88,6 +92,11 @@ class DraftGitHubReleaseTest(unittest.TestCase):
     def test_existing_release_is_refused(self):
         (self.root / "store.tags").write_text("v1.2.0\n")
         self.refuse()
+
+    def test_draft_that_is_listed_late_is_accepted(self):
+        result = self.run_script(LATE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "store.asked").exists())
 
     def test_damaged_upload_is_reported(self):
         result = self.run_script(DAMAGE="1")

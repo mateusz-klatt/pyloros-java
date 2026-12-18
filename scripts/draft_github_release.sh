@@ -29,11 +29,14 @@ the \`.asc\` signatures, or \`gh attestation verify <file> --repo $GITHUB_REPOSI
 gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" \
   --title "$tag" --notes "$notes" --generate-notes
 
-# GitHub computes these digests from the files it received.
-uploaded="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-  --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\(.digest)  \(.name)\"" | LC_ALL=C sort)"
+# GitHub computes these digests from the files it received. A new draft can be missing from
+# the list for a moment.
 expected="$(shasum -a 256 ./* | sed -E 's|^([0-9a-f]+)  \./|sha256:\1  |' | LC_ALL=C sort)"
-if [[ "$uploaded" != "$expected" ]]; then
-  echo "The uploaded files differ. Do not publish the draft $tag." >&2
-  exit 1
-fi
+for delay in 2 5 10 0; do
+  uploaded="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+    --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\(.digest)  \(.name)\"" | LC_ALL=C sort)"
+  if [[ "$uploaded" == "$expected" ]]; then exit 0; fi
+  sleep "$delay"
+done
+echo "The uploaded files differ. Do not publish the draft $tag." >&2
+exit 1

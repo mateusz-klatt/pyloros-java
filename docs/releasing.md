@@ -208,7 +208,11 @@ builds the selected revision again and signs it with the release GPG key.
 4. **Publish the GitHub release**
    - The last job leaves a draft release `v<version>` with the same files as on
      Maven Central, their signatures and `checksums.txt`.
-   - Wait until Maven Central shows the version. Then review the draft and publish
-     it. GitHub creates the tag on the release commit at that moment.
-   - If only this job fails, use **Re-run failed jobs**. It does not publish to
-     Maven Central again. Delete an incomplete draft first.
+   - Wait until Maven Central shows the version. Check that the tag does not exist
+     (`git ls-remote origin 'refs/tags/v<version>'`): GitHub would use an existing tag
+     and ignore the release commit. Then review the draft and publish it. GitHub
+     creates the tag at that moment. Check that it points to the release commit.
+   - If only **Attest the released files** or **Create the draft GitHub release**
+     fails, use **Re-run failed jobs**. Delete an incomplete draft first.
+   - Do not repeat **Require physical token approval** after its upload to Maven
+     Central succeeded: it would upload the version again.
