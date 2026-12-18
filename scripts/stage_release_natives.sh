@@ -16,8 +16,8 @@ digests="${digests%$'\n'}" # YAML blocks end with a newline.
 # An empty digest would make a line that sha256sum skips, so the format is checked first.
 names="$(sed -nE 's/^[0-9a-f]{64}  (.*)$/\1/p' <<<"$digests" | LC_ALL=C sort)"
 found="$(cd "$bridges" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort)"
-if [[ "$names" != "$expected" || "$found" != "$expected" ]]; then
-  echo "Expected one digest and one file for each of the four bridges" >&2
+if [[ "$names" != "$expected" || "$found" != "$expected" || -n "$(find "$bridges" -type l)" ]]; then
+  echo "Expected one digest and one regular file for each of the four bridges" >&2
   exit 1
 fi
 (cd "$bridges" && shasum -a 256 --check --strict <<<"$digests")

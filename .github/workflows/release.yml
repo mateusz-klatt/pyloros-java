@@ -458,10 +458,12 @@ jobs:
           artifact-ids: ${{ needs.sign-macos.outputs.artifact-id }}
           path: ${{ runner.temp }}/signed
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: core-libraries
-          path: ${{ runner.temp }}/core-libraries
+      # Not the artifact: the tests must use the library that goes into the JAR.
+      - name: Download the pinned core libraries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core-libraries"
 
       - name: Verify signed digest, codesign, notarization and architecture
         shell: bash
@@ -517,10 +519,12 @@ jobs:
           artifact-ids: ${{ needs.sign-windows.outputs.artifact-id }}
           path: ${{ runner.temp }}/signed
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: core-libraries
-          path: ${{ runner.temp }}/core-libraries
+      # Not the artifact: the tests must use the library that goes into the JAR.
+      - name: Download the pinned core libraries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core-libraries"
 
       - name: Verify the digest and the Certum Authenticode signature
         shell: pwsh

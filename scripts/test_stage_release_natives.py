@@ -94,6 +94,12 @@ class StageReleaseNativesTest(unittest.TestCase):
         (self.root / "bridges/linux-x86_64/libpyloros_jni.so").unlink()
         self.refuse()
 
+    def test_linked_file_is_refused(self):
+        bridge = self.root / "bridges/linux-x86_64/libpyloros_jni.so"
+        bridge.rename(self.root / "elsewhere")
+        bridge.symlink_to(self.root / "elsewhere")
+        self.refuse()
+
     def test_changed_core_archive_is_refused(self):
         with next((self.root / "release").glob("*windows*")).open("ab") as file:
             file.write(b"changed")
