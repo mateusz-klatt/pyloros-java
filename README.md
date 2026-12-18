@@ -15,10 +15,10 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 </dependency>
 ```
 
-**The JAR contains Java classes only.** It does not include libpyloros or the JNI
-bridge, and no prebuilt binaries of either are released yet. To use the SDK today,
-build both yourself: libpyloros from the core repository's 1.1.0 integration branch,
-and the bridge from `native/` in this repository
+**Version 0.1.1 contains Java classes only.** It does not include libpyloros or the
+JNI bridge. Take libpyloros from the SDK archives of the
+[core v1.1.0 release](https://github.com/mateusz-klatt/pyloros/releases/tag/v1.1.0)
+and build the bridge from `native/` in this repository
 (see [Against the real libpyloros](#against-the-real-libpyloros)).
 
 ## Layout
