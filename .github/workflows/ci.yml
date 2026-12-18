@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 978069e42fb198b811587495f8c35a1b18eb5963b4e9a483f7e4573c4f686251 # v1.1.0
+          ref: 612d1e8a1b460b96ca60e62596b7fcdfa5efbbfa16490d456a7b09df1867870c # v1.2.0
           path: build/core-source
           persist-credentials: false
 
@@ -131,13 +131,18 @@ jobs:
           set -euo pipefail
           python3 -B scripts/test_natives_jars.py
           python3 -B scripts/test_core_libraries.py
+          python3 -B scripts/test_sign_windows.py
+          python3 -B scripts/test_stage_release_natives.py
+          python3 -B scripts/test_draft_github_release.py
           input="$RUNNER_TEMP/natives-input"
           PYTHONPATH=scripts python3 -B -c 'import pathlib, sys, test_natives_jars; test_natives_jars.write_input(pathlib.Path(sys.argv[1]))' "$input"
           python3 -B scripts/natives_jars.py stage "$input" build/natives
           mvn -B -ntp -P natives package -DskipTests
           name="$(basename "$(ls target/pyloros-*-natives-linux-x86_64.jar)" -natives-linux-x86_64.jar)"
           python3 -B scripts/natives_jars.py verify target "$name"
-          bash scripts/verify_release_artifacts.sh
+          mvn -B -ntp -P release,natives package -DskipTests -Dgpg.skip=true
+          python3 -B scripts/natives_jars.py verify target "$name"
+          bash scripts/verify_release_artifacts.sh --natives
 
   test-windows:
     name: test (windows-2022)

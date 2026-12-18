@@ -1,0 +1,3 @@
+# Windows runners check out text files with CRLF, which breaks shell scripts and digest lists.
+*.sh text eol=lf
+*.sha256 text eol=lf

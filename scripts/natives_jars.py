@@ -25,6 +25,7 @@ PLATFORMS = {
     "linux-x86_64": ("libpyloros.so", "libpyloros_jni.so"),
     "linux-aarch64": ("libpyloros.so", "libpyloros_jni.so"),
     "macos-aarch64": ("libpyloros.dylib", "libpyloros_jni.dylib"),
+    "macos-x86_64": ("libpyloros.dylib", "libpyloros_jni.dylib"),
     "windows-x86_64": ("pyloros.dll", "pyloros_jni.dll"),
 }
 
@@ -37,7 +38,7 @@ def binary_platform(data: bytes) -> str | None:
             return {62: "linux-x86_64", 183: "linux-aarch64"}.get(machine) if kind == 3 else None
         if data[:4] == b"\xcf\xfa\xed\xfe":
             cpu, _, kind = struct.unpack_from("<III", data, 4)
-            return "macos-aarch64" if cpu == 0x0100000C and kind in (6, 8) else None
+            return {0x0100000C: "macos-aarch64", 0x01000007: "macos-x86_64"}.get(cpu) if kind in (6, 8) else None
         if data[:2] == b"MZ":
             header = struct.unpack_from("<I", data, 0x3C)[0]
             machine = struct.unpack_from("<H", data, header + 4)[0]

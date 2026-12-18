@@ -18,7 +18,8 @@ def fake_library(platform: str, text: str) -> bytes:
         machine = 62 if platform.endswith("x86_64") else 183
         header = b"\x7fELF\x02\x01".ljust(16, b"\0") + struct.pack("<HH", 3, machine)
     elif platform.startswith("macos-"):
-        header = struct.pack("<IIII", 0xFEEDFACF, 0x0100000C, 0, 6)
+        cpu = 0x01000007 if platform.endswith("x86_64") else 0x0100000C
+        header = struct.pack("<IIII", 0xFEEDFACF, cpu, 0, 6)
     else:
         header = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0"
         header += struct.pack("<H", 0x8664).ljust(18, b"\0") + struct.pack("<H", 0x2000)
@@ -98,7 +99,8 @@ class NativesJarsTest(unittest.TestCase):
         for platform, data in {
             "linux-x86_64": fake_library("linux-aarch64", ""),
             "linux-aarch64": fake_library("linux-x86_64", ""),
-            "macos-aarch64": b"\xcf\xfa\xed\xfe",
+            "macos-aarch64": fake_library("macos-x86_64", ""),
+            "macos-x86_64": b"\xcf\xfa\xed\xfe",
             "windows-x86_64": b"MZ",
         }.items():
             with self.subTest(platform=platform):

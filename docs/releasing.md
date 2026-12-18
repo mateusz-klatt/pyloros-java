@@ -11,7 +11,7 @@ deployment.
 |---|---|---|---|
 | true | either | Loopback approval checks, disposable GPG signing and an artifact bundle | None |
 | false | true | Loopback checks followed by one live token attempt, including for a SNAPSHOT | `hardware-test` |
-| false | false | Live token approval before signing and Central upload | `maven-central` |
+| false | false | Code signing of the bridges, then live token approval before GPG signing and Central upload | `release`, then `maven-central` |
 
 Both switches default to true. Use Actions → Release Maven Central → Run workflow.
 For a protected review rehearsal on `master`, also select `review_dry_run`.
@@ -23,6 +23,33 @@ The workflow rejects other revisions before requesting an environment.
 The simulation runs the packaged SDK, JNI and a pinned build of libpyloros
 against a temporary TLS 1.3 reader. It checks refusal paths as well as a valid
 PIV signature. A simulation result cannot authorize publication.
+
+## Native libraries
+
+Each release has five `natives-<platform>` JARs with libpyloros and the JNI bridge:
+Linux and macOS for x86_64 and aarch64, and Windows for x86_64. The macOS files need
+macOS 15 or newer on both architectures.
+
+- **libpyloros** comes from the core release whose archive digests are in
+  `native/core-release.sha256`. It is already signed and is never rebuilt here.
+  To use another core release, verify it first, then replace the five lines in a
+  reviewed pull request.
+- **The bridge** is built from this repository on each platform, without secrets
+  (`natives.yml`). A live release then signs the macOS and Windows bridges in the
+  `release` environment. Other jobs check the signatures and run the tests with
+  the signed files. A dry run packages the unsigned bridges and publishes nothing.
+- The publishing job accepts a bridge only with the digest that its build or
+  signing job reported. It does this before it asks for the physical token.
+- Linux has no platform signature. The digests in the main JAR and the GPG
+  signatures cover the Linux files.
+
+Both signing jobs wait for the same review, so they can be approved together.
+Do not start a live release while a release of pyloros or pyloros-dotnet is
+signing: all of them use one Certum account.
+
+If a later step fails, use **Re-run failed jobs** within three days, while the
+signed bridges are still stored. Nothing is signed again then. **Re-run all jobs**
+builds and signs new bridges.
 
 ## Physical approval
 
@@ -143,6 +170,14 @@ builds the selected revision again and signs it with the release GPG key.
      - `MAVEN_GPG_PRIVATE_KEY` — ASCII-armored private signing key
      - `MAVEN_GPG_PASSPHRASE` — passphrase protecting `MAVEN_GPG_PRIVATE_KEY`
 
+4. **Configure the protected GitHub Environment `release`**
+   - Allow only the `master` branch, require an owner review and disable
+     administrator bypass.
+   - Add only the code signing secrets: `CERTUM_EMAIL`, `CERTUM_OTP`,
+     `MACOS_SIGN_P12`, `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`,
+     `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_KEY`. Keep the Maven Central and GPG
+     secrets in `maven-central`, so that no job can read both.
+
 ## Release checklist
 
 1. **Verify dry-run packaging & signing first**
@@ -156,16 +191,28 @@ builds the selected revision again and signs it with the release GPG key.
    - Bump `<version>` in `pom.xml` from `-SNAPSHOT` to the target semantic
      version (the live publish job refuses `-SNAPSHOT` versions fail-closed).
    - Confirm `CI` (`test (ubuntu-24.04)`, `test (macos-15)`, `sonar`) is green
-     on the exact release commit and tag it.
+     on the exact release commit. Do not create the tag: a live run refuses a
+     version that already has a tag, a release or a draft.
 
 3. **Dispatch live Central Portal upload**
    - Dispatch **Release Maven Central** with `ref=<exact release commit SHA>`,
      `dry_run=false`, `reader_only=false` and `auto_publish=false` (recommended default so the
      validated bundle can be inspected in Central Portal before final release).
-   - Live runs accept only the current tip of `master`, so a tag works only while it
-     points there.
+   - Live runs accept only the current tip of `master`.
    - Check the run name before approving the `maven-central` environment. It says
      `AUTO-PUBLISH` when the run will publish without a manual step in Central Portal.
    - Inspect the validated deployment in Sonatype Central Portal and click
      **Publish** (or re-run with `auto_publish=true` if automated release is
      desired).
+
+4. **Publish the GitHub release**
+   - The last job leaves a draft release `v<version>` with the same files as on
+     Maven Central, their signatures and `checksums.txt`.
+   - Wait until Maven Central shows the version. Check that the tag does not exist
+     (`git ls-remote origin 'refs/tags/v<version>'`): GitHub would use an existing tag
+     and ignore the release commit. Then review the draft and publish it. GitHub
+     creates the tag at that moment. Check that it points to the release commit.
+   - If only **Attest the released files** or **Create the draft GitHub release**
+     fails, use **Re-run failed jobs**. Delete an incomplete draft first.
+   - Do not repeat **Require physical token approval** after its upload to Maven
+     Central succeeded: it would upload the version again.

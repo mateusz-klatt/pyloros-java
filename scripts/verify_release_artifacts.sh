@@ -2,10 +2,14 @@
 set -euo pipefail
 
 verify_signatures=0
+natives=0
 for arg in "$@"; do
   case "$arg" in
     --verify-signatures)
       verify_signatures=1
+      ;;
+    --natives)
+      natives=1
       ;;
     *)
       echo "Unknown option: $arg" >&2
@@ -17,7 +21,7 @@ done
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
-python3 - "$repo_root" "$verify_signatures" <<'PY'
+python3 - "$repo_root" "$verify_signatures" "$natives" <<'PY'
 import pathlib
 import subprocess
 import sys
@@ -26,6 +30,7 @@ import zipfile
 
 repo = pathlib.Path(sys.argv[1])
 verify_sigs = sys.argv[2] == "1"
+with_natives = sys.argv[3] == "1"
 
 pom_root = ET.parse(repo / "pom.xml").getroot()
 ns = {"m": "http://maven.apache.org/POM/4.0.0"}
@@ -41,6 +46,12 @@ jars = [
     target / f"{base}-sources.jar",
     target / f"{base}-javadoc.jar",
 ]
+if with_natives:
+    platforms = ("linux-x86_64", "linux-aarch64", "macos-aarch64", "macos-x86_64", "windows-x86_64")
+    jars += [target / f"{base}-natives-{platform}.jar" for platform in platforms]
+    unexpected = set(target.glob(f"{artifact_id}-*.jar")) - set(jars)
+    if unexpected:
+        raise SystemExit(f"Unexpected release JARs: {sorted(path.name for path in unexpected)}")
 
 required_notices = {
     "META-INF/LICENSE": (repo / "LICENSE").read_bytes(),

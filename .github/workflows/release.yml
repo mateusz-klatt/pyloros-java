@@ -43,6 +43,14 @@ concurrency:
   group: release-maven-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Signing identities. Update them when the certificates are renewed:
+  # - Apple Developer ID Application, valid until 2027-02-01.
+  # - Certum Open Source Code Signing, valid until 2027-11-10.
+  EXPECTED_MACOS_IDENTITY: 'Developer ID Application: Mateusz Klatt (26MP7QQP95)'
+  EXPECTED_MACOS_TEAM_ID: '26MP7QQP95'
+  EXPECTED_WINDOWS_THUMBPRINT: '9C837C68415187A72D88612BDF14FCB0D6623D67'
+
 jobs:
   build-and-verify:
     name: Verify the SDK and simulate PIV approval
@@ -73,6 +81,7 @@ jobs:
         env:
           REQUESTED_REF: ${{ inputs.ref }}
           REQUIRE_MASTER: ${{ !inputs.dry_run || inputs.review_dry_run }}
+          PUBLISH: ${{ !inputs.dry_run && !inputs.reader_only }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -83,6 +92,11 @@ jobs:
           fi
           if [[ "$REQUIRE_MASTER" == true && ( "$GITHUB_REF" != refs/heads/master || "$GITHUB_REF_PROTECTED" != true || "$sha" != "$GITHUB_SHA" ) ]]; then
             echo "::error::Environment review requires the exact protected master dispatch commit"
+            exit 1
+          fi
+          # Checked here too, so that no bridge is signed for a version that cannot be published.
+          if [[ "$PUBLISH" == true && "$version" == *-SNAPSHOT ]]; then
+            echo "::error::Refusing to publish SNAPSHOT version ($version) to Maven Central"
             exit 1
           fi
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
@@ -107,7 +121,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 978069e42fb198b811587495f8c35a1b18eb5963b4e9a483f7e4573c4f686251 # v1.1.0
+          ref: 612d1e8a1b460b96ca60e62596b7fcdfa5efbbfa16490d456a7b09df1867870c # v1.2.0
           path: build/core-source
           persist-credentials: false
 
@@ -118,11 +132,98 @@ jobs:
           bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev
           bash scripts/prepare_maven_gate.sh smoke
 
+  # A separate job, because drafts are visible only with write access.
+  check-release:
+    name: Check that the version has no GitHub release
+    needs: build-and-verify
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Refuse an existing tag, release or draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build-and-verify.outputs.project_version }}
+        run: |
+          set -euo pipefail
+          tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq "refs/tags/$TAG" <<<"$tags" || grep -Fxq "$TAG" <<<"$releases"; then
+            echo "::error::$TAG already has a tag, a release or a draft"
+            exit 1
+          fi
+
+  natives:
+    name: Build the bridges
+    needs: build-and-verify
+    if: ${{ inputs.dry_run || !inputs.reader_only }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/natives.yml
+    with:
+      ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+
+  rehearse:
+    name: Package and sign with a disposable GPG key
+    needs: [build-and-verify, natives]
+    if: ${{ inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-linux-x86_64
+          path: ${{ runner.temp }}/bridges/linux-x86_64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-linux-aarch64
+          path: ${{ runner.temp }}/bridges/linux-aarch64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-macos-aarch64
+          path: ${{ runner.temp }}/bridges/macos-aarch64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-macos-x86_64
+          path: ${{ runner.temp }}/bridges/macos-x86_64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-windows-x86_64
+          path: ${{ runner.temp }}/bridges/windows-x86_64
+
+      - name: Stage the bridges with the signed core libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_DIGESTS: |
+            ${{ needs.natives.outputs.linux-x86_64 }}  linux-x86_64/libpyloros_jni.so
+            ${{ needs.natives.outputs.linux-aarch64 }}  linux-aarch64/libpyloros_jni.so
+            ${{ needs.natives.outputs.macos-aarch64 }}  macos-aarch64/libpyloros_jni.dylib
+            ${{ needs.natives.outputs.macos-x86_64 }}  macos-x86_64/libpyloros_jni.dylib
+            ${{ needs.natives.outputs.windows-x86_64 }}  windows-x86_64/pyloros_jni.dll
+        run: bash scripts/stage_release_natives.sh "$RUNNER_TEMP/bridges" "$RUNNER_TEMP/core"
+
       - name: Dry-run ephemeral GPG signing and signature verification
-        if: ${{ inputs.dry_run }}
         shell: bash
         env:
-          PROJECT_VERSION: ${{ steps.resolve.outputs.project_version }}
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
         run: |
           set -euo pipefail
           gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-dryrun.XXXXXX")"
@@ -139,21 +240,13 @@ jobs:
           gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
             --quick-generate-key "Pyloros Release Dry-Run Key" default default never <<<"$passphrase"
 
-          mvn -B -ntp -P release verify -DskipTests -DskipITs
-          bash scripts/verify_release_artifacts.sh --verify-signatures
+          mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
+          bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+          python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
 
           stage_dir="$RUNNER_TEMP/maven-dryrun-bundle"
           mkdir -p "$stage_dir"
-          cp \
-            "target/pyloros-${PROJECT_VERSION}.pom" \
-            "target/pyloros-${PROJECT_VERSION}.pom.asc" \
-            "target/pyloros-${PROJECT_VERSION}.jar" \
-            "target/pyloros-${PROJECT_VERSION}.jar.asc" \
-            "target/pyloros-${PROJECT_VERSION}-sources.jar" \
-            "target/pyloros-${PROJECT_VERSION}-sources.jar.asc" \
-            "target/pyloros-${PROJECT_VERSION}-javadoc.jar" \
-            "target/pyloros-${PROJECT_VERSION}-javadoc.jar.asc" \
-            "$stage_dir/"
+          cp "target/pyloros-$PROJECT_VERSION".pom* "target/pyloros-$PROJECT_VERSION"*.jar* "$stage_dir/"
           (cd "$stage_dir" && sha256sum * > checksums.txt)
           {
             echo '## Signed Maven bundle'
@@ -165,17 +258,361 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload dry-run verified bundle
-        if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: maven-dryrun-${{ steps.resolve.outputs.project_version }}-${{ github.run_id }}
+          name: maven-dryrun-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/maven-dryrun-bundle
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
+
+  signer:
+    name: Build pinned Certum signer
+    needs: build-and-verify
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Le-Syl21/ssign
+          ref: 720b737c49b85f634f3bbc84d87160d9fb0d9077 # v0.1.12, MIT
+          path: ssign
+          persist-credentials: false
+
+      - name: Build ssign without credentials
+        id: build
+        working-directory: ssign
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal
+          cargo +1.99.1 build --release --locked
+          digest="$(sha256sum target/release/ssign | awk '{print $1}')"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          printf '`ssign` build SHA-256 (for transit integrity): `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: certum-signer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ssign/target/release/ssign
+          if-no-files-found: error
+          retention-days: 3
+
+  # The two signing jobs use the environment "release", which has only the code signing
+  # secrets. They run no Maven, no tests and no downloaded scripts.
+  sign-macos:
+    name: Sign and notarize the macOS bridges
+    needs: [build-and-verify, check-release, natives]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: macos-15
+    environment: release
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      macos-aarch64: ${{ steps.sign.outputs.macos-aarch64 }}
+      macos-x86_64: ${{ steps.sign.outputs.macos-x86_64 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-macos-aarch64
+          path: ${{ runner.temp }}/macos-unsigned/macos-aarch64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-macos-x86_64
+          path: ${{ runner.temp }}/macos-unsigned/macos-x86_64
+
+      - name: Verify unsigned digest, sign with Developer ID and notarize via Apple notarytool
+        id: sign
+        shell: bash
+        env:
+          EXPECTED_ARM64_SHA256: ${{ needs.natives.outputs.macos-aarch64 }}
+          EXPECTED_X86_64_SHA256: ${{ needs.natives.outputs.macos-x86_64 }}
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          set -euo pipefail
+          for credential in MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY; do
+            if [ -z "${!credential}" ]; then
+              echo "::error::$credential is empty"
+              exit 1
+            fi
+          done
+
+          arm64="$RUNNER_TEMP/macos-unsigned/macos-aarch64/libpyloros_jni.dylib"
+          x86_64="$RUNNER_TEMP/macos-unsigned/macos-x86_64/libpyloros_jni.dylib"
+          test "$(find "$RUNNER_TEMP/macos-unsigned" ! -type d | LC_ALL=C sort)" = "$arm64"$'\n'"$x86_64"
+          printf '%s  %s\n' "$EXPECTED_ARM64_SHA256" "$arm64" "$EXPECTED_X86_64_SHA256" "$x86_64" | shasum -a 256 -c -
+
+          KEYCHAIN="$RUNNER_TEMP/pyloros-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          trap 'security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/notarize.zip" "$RUNNER_TEMP/notary.json"' EXIT
+
+          python3 -I - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          def write_owner_only(path: Path, data: bytes) -> None:
+              fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+              try:
+                  os.fchmod(fd, 0o600)
+                  os.write(fd, data)
+              finally:
+                  os.close(fd)
+
+          rt = Path(os.environ["RUNNER_TEMP"])
+          write_owner_only(rt / "developer-id.p12", base64.b64decode(os.environ["MACOS_SIGN_P12"]))
+          write_owner_only(rt / "AuthKey.p8", base64.b64decode(os.environ["MACOS_NOTARY_KEY"]))
+          PY
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/developer-id.p12" -P "$MACOS_SIGN_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -F "$EXPECTED_MACOS_IDENTITY"
+
+          for bridge in "$arm64" "$x86_64"; do
+            codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$EXPECTED_MACOS_IDENTITY" "$bridge"
+            codesign --verify --strict --verbose=2 "$bridge"
+          done
+          ditto -c -k "$RUNNER_TEMP/macos-unsigned" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/AuthKey.p8" \
+            --key-id "$MACOS_NOTARY_KEY_ID" \
+            --issuer "$MACOS_NOTARY_ISSUER_ID" \
+            --wait \
+            --timeout 20m \
+            --output-format json > "$RUNNER_TEMP/notary.json"
+
+          python3 -I - "$RUNNER_TEMP/notary.json" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          status = data.get("status")
+          sub_id = data.get("id", "<unknown>")
+          if status != "Accepted":
+              raise SystemExit(f"Apple notarization did not accept the bridges: status={status!r}, id={sub_id!r}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"Apple accepted notarization for the macOS bridges (submission `{sub_id}`)\n\n")
+          PY
+
+          {
+            echo "macos-aarch64=$(shasum -a 256 "$arm64" | awk '{print $1}')"
+            echo "macos-x86_64=$(shasum -a 256 "$x86_64" | awk '{print $1}')"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: signed-bridges-macos-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-unsigned
+          if-no-files-found: error
+          retention-days: 3
+
+  sign-windows:
+    name: Sign the Windows bridge with Certum Authenticode
+    needs: [build-and-verify, check-release, natives, signer]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.sign.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.signer.outputs.artifact-id }}
+          path: ${{ runner.temp }}/signer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-windows-x86_64
+          path: ${{ runner.temp }}/windows
+
+      - name: Verify the digests and sign with the pinned signer
+        id: sign
+        env:
+          SIGNER_SHA256: ${{ needs.signer.outputs.sha256 }}
+          UNSIGNED_MANIFEST: ${{ needs.natives.outputs.windows-x86_64 }}  pyloros_jni.dll
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          set -euo pipefail
+          signed="$(python3 -I scripts/sign_windows.py --signer "$RUNNER_TEMP/signer/ssign" \
+            --signer-sha256 "$SIGNER_SHA256" --directory "$RUNNER_TEMP/windows" --manifest "$UNSIGNED_MANIFEST")"
+          echo "sha256=${signed%% *}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: signed-bridge-windows-x86_64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows/pyloros_jni.dll
+          if-no-files-found: error
+          retention-days: 3
+
+  verify-macos:
+    name: Verify and test the signed bridge (${{ matrix.platform }})
+    needs: [build-and-verify, sign-macos]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-aarch64, os: macos-15, arch: arm64 }
+          - { platform: macos-x86_64, os: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/signed
+
+      # Not the artifact: the tests must use the library that goes into the JAR.
+      - name: Download the pinned core libraries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core-libraries"
+
+      - name: Verify signed digest, codesign, notarization and architecture
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.sign-macos.outputs[matrix.platform] }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          test "$(cd "$RUNNER_TEMP/signed" && find . ! -type d | LC_ALL=C sort)" = \
+            ./macos-aarch64/libpyloros_jni.dylib$'\n'./macos-x86_64/libpyloros_jni.dylib
+          macho="$RUNNER_TEMP/signed/$PLATFORM/libpyloros_jni.dylib"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$macho" | shasum -a 256 -c -
+          lipo -archs "$macho" | grep -Fx "$ARCH"
+          codesign --verify --strict --verbose=2 "$macho"
+          codesign -dv --verbose=4 "$macho" 2>&1 | tee "$RUNNER_TEMP/macos-signature.txt"
+          grep -Fx "Authority=${EXPECTED_MACOS_IDENTITY}" "$RUNNER_TEMP/macos-signature.txt"
+          grep -Fx "TeamIdentifier=${EXPECTED_MACOS_TEAM_ID}" "$RUNNER_TEMP/macos-signature.txt"
+          grep -E '^CodeDirectory .*flags=.*\(.*runtime.*\)' "$RUNNER_TEMP/macos-signature.txt"
+          grep -E '^Timestamp=.+$' "$RUNNER_TEMP/macos-signature.txt"
+          spctl -a -vvv -t install "$macho" 2>&1 | tee "$RUNNER_TEMP/macos-assessment.txt"
+          grep -Fx "$macho: accepted" "$RUNNER_TEMP/macos-assessment.txt"
+          grep -Fx 'source=Notarized Developer ID' "$RUNNER_TEMP/macos-assessment.txt"
+
+      - name: Run the real-library tests with the signed files
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/pair
+          cp "$RUNNER_TEMP/core-libraries/$PLATFORM/libpyloros.dylib" "$RUNNER_TEMP/signed/$PLATFORM/libpyloros_jni.dylib" build/pair/
+          mvn -B -ntp verify -Preal-lib "-Dpyloros.nativeDir=$PWD/build/pair"
+
+  verify-windows:
+    name: Verify and test the signed Windows bridge
+    needs: [build-and-verify, sign-windows]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign-windows.outputs.artifact-id }}
+          path: ${{ runner.temp }}/signed
+
+      # Not the artifact: the tests must use the library that goes into the JAR.
+      - name: Download the pinned core libraries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core-libraries"
+
+      - name: Verify the digest and the Certum Authenticode signature
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ needs.sign-windows.outputs.sha256 }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP 'signed/pyloros_jni.dll'
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) { throw 'Unexpected digest.' }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw 'Windows SDK signtool.exe was not found.' }
+          & $signtool verify /pa /all /v /tw $file
+          if ($LASTEXITCODE -ne 0) { throw "signtool verification failed (exit $LASTEXITCODE)." }
+          $signature = Get-AuthenticodeSignature -FilePath $file
+          if ($signature.Status -ne 'Valid' -or
+              $null -eq $signature.TimeStamperCertificate -or
+              $signature.SignerCertificate.Thumbprint -ne $env:EXPECTED_WINDOWS_THUMBPRINT) {
+            throw "Expected a valid, timestamped signature from $($env:EXPECTED_WINDOWS_THUMBPRINT)."
+          }
+
+      - name: Run the real-library tests with the signed files
+        shell: bash
+        env:
+          PLATFORM: windows-x86_64
+        run: |
+          set -euo pipefail
+          mkdir -p build/pair
+          cp "$RUNNER_TEMP/core-libraries/$PLATFORM/pyloros.dll" "$RUNNER_TEMP/signed/pyloros_jni.dll" build/pair/
+          mvn -B -ntp verify -Preal-lib "-Dpyloros.nativeDir=$(cygpath -m "$PWD/build/pair")"
 
   review-simulation:
     name: Review signed Maven bundle
-    needs: build-and-verify
+    needs: rehearse
     if: ${{ inputs.dry_run && inputs.review_dry_run }}
     runs-on: ubuntu-24.04
     environment: maven-central
@@ -191,14 +628,20 @@ jobs:
 
   publish-maven-central:
     name: Require physical token approval
-    needs: build-and-verify
-    if: ${{ !inputs.dry_run }}
+    needs: [build-and-verify, natives, sign-macos, sign-windows, verify-macos, verify-windows]
+    # A reader check skips the bridge jobs. Publishing needs all of them.
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run && needs.build-and-verify.result == 'success'
+      && (inputs.reader_only || (needs.natives.result == 'success'
+      && needs.sign-macos.result == 'success' && needs.verify-macos.result == 'success'
+      && needs.sign-windows.result == 'success' && needs.verify-windows.result == 'success')) }}
     runs-on: ubuntu-24.04
     environment: ${{ inputs.reader_only && 'hardware-test' || 'maven-central' }}
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      checksums-sha256: ${{ steps.central.outputs.checksums-sha256 }}
     steps:
       - name: Fail closed on SNAPSHOT version or missing release secrets
         if: ${{ !inputs.reader_only }}
@@ -233,7 +676,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 978069e42fb198b811587495f8c35a1b18eb5963b4e9a483f7e4573c4f686251 # v1.1.0
+          ref: 612d1e8a1b460b96ca60e62596b7fcdfa5efbbfa16490d456a7b09df1867870c # v1.2.0
           path: build/core-source
           persist-credentials: false
 
@@ -246,6 +689,42 @@ jobs:
           bash build/core-source/.github/scripts/install_ubuntu_dependencies.sh libpcsclite-dev libssl-dev iproute2
           ./run-tests.sh
           bash scripts/prepare_maven_gate.sh live
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.reader_only }}
+        with:
+          name: unsigned-bridge-linux-x86_64
+          path: ${{ runner.temp }}/bridges/linux-x86_64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.reader_only }}
+        with:
+          name: unsigned-bridge-linux-aarch64
+          path: ${{ runner.temp }}/bridges/linux-aarch64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.reader_only }}
+        with:
+          artifact-ids: ${{ needs.sign-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bridges
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.reader_only }}
+        with:
+          artifact-ids: ${{ needs.sign-windows.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bridges/windows-x86_64
+
+      - name: Stage the bridges with the signed core libraries
+        if: ${{ !inputs.reader_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_DIGESTS: |
+            ${{ needs.natives.outputs.linux-x86_64 }}  linux-x86_64/libpyloros_jni.so
+            ${{ needs.natives.outputs.linux-aarch64 }}  linux-aarch64/libpyloros_jni.so
+            ${{ needs.sign-macos.outputs.macos-aarch64 }}  macos-aarch64/libpyloros_jni.dylib
+            ${{ needs.sign-macos.outputs.macos-x86_64 }}  macos-x86_64/libpyloros_jni.dylib
+            ${{ needs.sign-windows.outputs.sha256 }}  windows-x86_64/pyloros_jni.dll
+        run: bash scripts/stage_release_natives.sh "$RUNNER_TEMP/bridges" "$RUNNER_TEMP/core"
 
       - name: Require fresh hardware approval over mutual TLS
         id: approval
@@ -275,6 +754,7 @@ jobs:
           echo "Commit \`$GITHUB_SHA\` · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
+        id: central
         if: ${{ success() && !inputs.reader_only && steps.approval.outcome == 'success' }}
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
@@ -312,48 +792,91 @@ jobs:
           </settings>
           EOF
 
-          mvn -B -ntp -P release verify -DskipTests -DskipITs
-          bash scripts/verify_release_artifacts.sh --verify-signatures
+          mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
+          bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+          python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
 
           wait_until="validated"
           if [[ "$AUTO_PUBLISH" == "true" ]]; then
             wait_until="published"
           fi
-          mvn -B -ntp -s "$settings_file" -P release deploy \
+          mvn -B -ntp -s "$settings_file" -P release,natives deploy \
             -DskipTests -DskipITs \
             -Dpyloros.central.autoPublish="$AUTO_PUBLISH" \
             -Dpyloros.central.waitUntil="$wait_until"
 
-          bash scripts/verify_release_artifacts.sh --verify-signatures
-          (
-            cd target
-            sha256sum \
-              "pyloros-${PROJECT_VERSION}.pom" \
-              "pyloros-${PROJECT_VERSION}.pom.asc" \
-              "pyloros-${PROJECT_VERSION}.jar" \
-              "pyloros-${PROJECT_VERSION}.jar.asc" \
-              "pyloros-${PROJECT_VERSION}-sources.jar" \
-              "pyloros-${PROJECT_VERSION}-sources.jar.asc" \
-              "pyloros-${PROJECT_VERSION}-javadoc.jar" \
-              "pyloros-${PROJECT_VERSION}-javadoc.jar.asc"
-          ) > "$RUNNER_TEMP/maven-release-checksums.txt"
-          cat "$RUNNER_TEMP/maven-release-checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+          python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
+          release="$RUNNER_TEMP/maven-release"
+          mkdir "$release"
+          cp "target/pyloros-$PROJECT_VERSION".pom{,.asc} "target/pyloros-$PROJECT_VERSION"*.jar{,.asc} "$release/"
+          (cd "$release" && sha256sum pyloros-* > checksums.txt)
+          cat "$release/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "checksums-sha256=$(sha256sum "$release/checksums.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Attest build provenance for published Maven artifacts
-        if: ${{ !inputs.reader_only }}
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}.pom
-            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}.jar
-            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}-sources.jar
-            target/pyloros-${{ needs.build-and-verify.outputs.project_version }}-javadoc.jar
-
-      - name: Upload release checksums manifest
+      - name: Upload the released files
+        id: upload
         if: ${{ !inputs.reader_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: maven-release-checksums-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/maven-release-checksums.txt
+          name: maven-release-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/maven-release
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
+
+  # These jobs can be repeated without another upload to Maven Central.
+  attest:
+    name: Attest the released files
+    needs: publish-maven-central
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish-maven-central.outputs.artifact-id }}
+          path: ${{ runner.temp }}/maven-release
+
+      - name: Check the files
+        env:
+          CHECKSUMS_SHA256: ${{ needs.publish-maven-central.outputs.checksums-sha256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/maven-release"
+          printf '%s  checksums.txt\n' "$CHECKSUMS_SHA256" | sha256sum --check --strict
+          sha256sum --check --strict checksums.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/maven-release/*
+
+  github-release:
+    name: Create the draft GitHub release
+    needs: [build-and-verify, publish-maven-central, attest]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish-maven-central.outputs.artifact-id }}
+          path: ${{ runner.temp }}/maven-release
+
+      - name: Check the files and upload them to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKSUMS_SHA256: ${{ needs.publish-maven-central.outputs.checksums-sha256 }}
+          VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          COMMIT: ${{ needs.build-and-verify.outputs.commit_sha }}
+        run: bash scripts/draft_github_release.sh "$RUNNER_TEMP/maven-release"
