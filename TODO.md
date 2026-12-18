@@ -9,6 +9,7 @@
   osx-arm64): rpath/runpath, exported symbols (only `JNI_OnLoad` in the bridge),
   dependencies match the core contract (no exported OpenSSL symbols; the library
   coexists in-process with the platform TLS stack), no absolute build paths.
+  `scripts/check_bridge.py` and `native/cmake/verify_windows_bridge.cmake` check the bridge.
 * Build the `natives-<platform>` JARs (`scripts/natives_jars.py`, Maven profile `natives`)
   in the release workflow from signed files, with the core THIRD_PARTY_NOTICES (OpenSSL).
 * Run the contract test against the real libpyloros, not only the test double.
