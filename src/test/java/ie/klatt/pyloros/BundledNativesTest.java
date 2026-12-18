@@ -196,6 +196,14 @@ class BundledNativesTest {
         assertEquals("probe ok", FreshJvmTest.runWith(classPath, "bundled-refuse", null, scratch.toString()));
     }
 
+    @Test
+    void testStagingKeepsDirectoriesOfRunningProcesses() {
+        long pid = ProcessHandle.current().pid();
+        assertFalse(TestNatives.isStaleStageDir(Path.of(".pyloros-java-test-" + pid + "-x")));
+        assertTrue(TestNatives.isStaleStageDir(Path.of(".pyloros-java-test-" + Long.MAX_VALUE / 100 + "-x")));
+        assertFalse(TestNatives.isStaleStageDir(Path.of("other")));
+    }
+
     private BundledNatives extract(String platform, Map<String, byte[]> resources) {
         return BundledNatives.extract(scratch, platform, name -> open(resources, name));
     }
