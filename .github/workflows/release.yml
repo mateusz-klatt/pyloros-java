@@ -499,6 +499,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$ARCH"
+          test "$(cd "$RUNNER_TEMP/signed" && find . ! -type d | LC_ALL=C sort)" = \
+            ./macos-aarch64/libpyloros_jni.dylib$'\n'./macos-x86_64/libpyloros_jni.dylib
           macho="$RUNNER_TEMP/signed/$PLATFORM/libpyloros_jni.dylib"
           printf '%s  %s\n' "$EXPECTED_SHA256" "$macho" | shasum -a 256 -c -
           lipo -archs "$macho" | grep -Fx "$ARCH"
