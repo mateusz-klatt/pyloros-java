@@ -3,6 +3,7 @@ name: Build natives
 # Builds the JNI bridge for every platform against the released core libraries and tests the
 # pair. No secrets: the release workflow signs the bridges later. The core libraries are
 # already signed and stay unchanged.
+# Another repository can call this workflow, so the checkout names this one.
 on:
   workflow_dispatch:
   workflow_call:
@@ -26,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: mateusz-klatt/pyloros-java
           ref: ${{ env.REVISION }}
           persist-credentials: false
 
@@ -65,6 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: mateusz-klatt/pyloros-java
           ref: ${{ env.REVISION }}
           persist-credentials: false
 
