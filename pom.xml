@@ -234,6 +234,74 @@
       </properties>
     </profile>
     <profile>
+      <!-- One natives-<platform> JAR per platform, plus the digests in the main JAR.
+           Run scripts/natives_jars.py stage first. -->
+      <id>natives</id>
+      <properties>
+        <pyloros.nativesDir>${project.basedir}/build/natives</pyloros.nativesDir>
+      </properties>
+      <build>
+        <resources>
+          <resource>
+            <directory>${pyloros.nativesDir}/main</directory>
+          </resource>
+        </resources>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-jar-plugin</artifactId>
+            <version>3.5.1</version>
+            <executions>
+              <execution>
+                <id>natives-linux-x86_64</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>natives-linux-x86_64</classifier>
+                  <classesDirectory>${pyloros.nativesDir}/linux-x86_64</classesDirectory>
+                </configuration>
+              </execution>
+              <execution>
+                <id>natives-linux-aarch64</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>natives-linux-aarch64</classifier>
+                  <classesDirectory>${pyloros.nativesDir}/linux-aarch64</classesDirectory>
+                </configuration>
+              </execution>
+              <execution>
+                <id>natives-macos-aarch64</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>natives-macos-aarch64</classifier>
+                  <classesDirectory>${pyloros.nativesDir}/macos-aarch64</classesDirectory>
+                </configuration>
+              </execution>
+              <execution>
+                <id>natives-windows-x86_64</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>natives-windows-x86_64</classifier>
+                  <classesDirectory>${pyloros.nativesDir}/windows-x86_64</classesDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
       <!-- Release packaging, strict Javadoc, GPG signing, and Sonatype Central Portal deployment.
            Never activated during default mvn verify; pass -P release explicitly. -->
       <id>release</id>
