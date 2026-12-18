@@ -11,7 +11,7 @@ deployment.
 |---|---|---|---|
 | true | either | Loopback approval checks, disposable GPG signing and an artifact bundle | None |
 | false | true | Loopback checks followed by one live token attempt, including for a SNAPSHOT | `hardware-test` |
-| false | false | Live token approval before signing and Central upload | `maven-central` |
+| false | false | Code signing of the bridges, then live token approval before GPG signing and Central upload | `release`, then `maven-central` |
 
 Both switches default to true. Use Actions → Release Maven Central → Run workflow.
 For a protected review rehearsal on `master`, also select `review_dry_run`.
@@ -23,6 +23,31 @@ The workflow rejects other revisions before requesting an environment.
 The simulation runs the packaged SDK, JNI and a pinned build of libpyloros
 against a temporary TLS 1.3 reader. It checks refusal paths as well as a valid
 PIV signature. A simulation result cannot authorize publication.
+
+## Native libraries
+
+Each release has four `natives-<platform>` JARs with libpyloros and the JNI bridge.
+
+- **libpyloros** comes from the core release whose archive digests are in
+  `native/core-release.sha256`. It is already signed and is never rebuilt here.
+  To use another core release, verify it first, then replace the four lines in a
+  reviewed pull request.
+- **The bridge** is built from this repository on each platform, without secrets
+  (`natives.yml`). A live release then signs the macOS and Windows bridges in the
+  `release` environment. Other jobs check the signatures and run the tests with
+  the signed files. A dry run packages the unsigned bridges and publishes nothing.
+- The publishing job accepts a bridge only with the digest that its build or
+  signing job reported. It does this before it asks for the physical token.
+- Linux has no platform signature. The digests in the main JAR and the GPG
+  signatures cover the Linux files.
+
+Both signing jobs wait for the same review, so they can be approved together.
+Do not start a live release while a release of pyloros or pyloros-dotnet is
+signing: all of them use one Certum account.
+
+If a later step fails, use **Re-run failed jobs** within three days, while the
+signed bridges are still stored. Nothing is signed again then. **Re-run all jobs**
+builds and signs new bridges.
 
 ## Physical approval
 
@@ -142,6 +167,14 @@ builds the selected revision again and signs it with the release GPG key.
      - `MAVEN_CENTRAL_PASSWORD` — Central Portal User Token password
      - `MAVEN_GPG_PRIVATE_KEY` — ASCII-armored private signing key
      - `MAVEN_GPG_PASSPHRASE` — passphrase protecting `MAVEN_GPG_PRIVATE_KEY`
+
+4. **Configure the protected GitHub Environment `release`**
+   - Allow only the `master` branch, require an owner review and disable
+     administrator bypass.
+   - Add only the code signing secrets: `CERTUM_EMAIL`, `CERTUM_OTP`,
+     `MACOS_SIGN_P12`, `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`,
+     `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_KEY`. Keep the Maven Central and GPG
+     secrets in `maven-central`, so that no job can read both.
 
 ## Release checklist
 

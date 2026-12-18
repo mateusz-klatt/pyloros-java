@@ -1,9 +1,8 @@
 name: Build natives
 
 # Builds the JNI bridge for every platform against the released core libraries and tests the
-# pair. No secrets: the release workflow signs the bridges later. The core libraries are
-# already signed and stay unchanged.
-# Another repository can call this workflow, so the checkout names this one.
+# pair. No secrets: release.yml signs the bridges later. The core libraries are already
+# signed and stay unchanged.
 on:
   workflow_dispatch:
   workflow_call:
@@ -47,12 +46,7 @@ jobs:
       - name: Download the pinned core archives and check their digests
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version="$(sed -nE '1s/^[0-9a-f]{64}  libpyloros_([0-9]+\.[0-9]+\.[0-9]+)_.*/\1/p' native/core-release.sha256)"
-          test -n "$version"
-          gh release download "v$version" --repo mateusz-klatt/pyloros --pattern 'libpyloros_*' --dir "$RUNNER_TEMP/core"
-          python3 -B scripts/core_libraries.py "$RUNNER_TEMP/core" native/core-release.sha256 "$RUNNER_TEMP/natives"
+        run: bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/natives"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
