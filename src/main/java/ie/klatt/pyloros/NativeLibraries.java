@@ -107,6 +107,10 @@ public final class NativeLibraries {
      *
      * <p>The files go to a subdirectory of {@code directory} and stay there for the next start.
      * The rules of {@link #load} apply to the directory, so a shared temporary directory is refused.
+     * On Windows, owners and permissions are checked only after the files are written and the bridge
+     * is loaded: choose a directory inside the user profile, never {@code ProgramData} or a shared one.
+     *
+     * <p>The digests come from the main JAR. They detect changed files on disk, not a replaced JAR.
      *
      * @param directory existing absolute directory that other users cannot change
      * @throws UnsupportedOperationException if this release has no libraries for the platform

@@ -70,7 +70,10 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 * `NativeLibraries.loadBundled(directory)` takes both files from the
   `natives-<platform>` JAR on the class path, extracts them into a subdirectory of
   `directory` and loads them with the digests recorded in the main JAR. The rules above
-  apply to that directory. **No release contains these JARs yet**, so the call throws
+  apply to that directory. On Windows, use one inside the user profile, for example under
+  `%LOCALAPPDATA%`, never `ProgramData` or a shared directory: the bridge checks
+  permissions only after the files are written. The digests detect changed files on disk,
+  not a replaced JAR. **No release contains these JARs yet**, so the call throws
   `UnsupportedOperationException` for now.
 * `VERIFIED` is reported only after this binding saw its own display ACK succeed.
 * `PromptHandler.display` must return only after the prompt is on screen; throw on failure.

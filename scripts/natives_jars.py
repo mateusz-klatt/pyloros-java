@@ -3,7 +3,8 @@
 
 stage:  copy <input>/<platform>/{library, bridge, THIRD_PARTY_NOTICES.md} into one tree
         per JAR and record the SHA-256 of both libraries for the main JAR.
-verify: compare the libraries in the built JARs with the digests in the main JAR.
+verify: compare the libraries in the built JARs with the digests in the main JAR, and with
+        --core also compare libpyloros with the files from the core release.
 
 Both commands need every platform. Run stage after signing: a signature changes the digest.
 """
@@ -83,8 +84,16 @@ def stage(source: Path, output: Path, repo: Path) -> None:
         (output / path).write_bytes(data)
 
 
-def verify(target: Path, name: str, repo: Path) -> None:
+def require_unique_entries(jar: zipfile.ZipFile) -> None:
+    """Two entries with one name could be read differently by Java and by this script."""
+    names = jar.namelist()
+    if len(names) != len(set(names)):
+        raise ValueError(f"Repeated entries in {Path(jar.filename or '').name}")
+
+
+def verify(target: Path, name: str, repo: Path, core: Path | None = None) -> None:
     with zipfile.ZipFile(target / f"{name}.jar") as jar:
+        require_unique_entries(jar)
         lines = jar.read(DIGESTS).decode("ascii").splitlines()
         if any(entry.startswith(f"{PACKAGE}/natives/") for entry in jar.namelist()):
             raise ValueError("The main JAR contains native libraries")
@@ -92,6 +101,7 @@ def verify(target: Path, name: str, repo: Path) -> None:
     actual = {}
     for platform, libraries in PLATFORMS.items():
         with zipfile.ZipFile(target / f"{name}-natives-{platform}.jar") as jar:
+            require_unique_entries(jar)
             folder = f"{PACKAGE}/natives/{platform}/"
             entries = {entry for entry in jar.namelist() if not entry.endswith("/")}
             wanted = {folder + library for library in libraries}
@@ -104,6 +114,8 @@ def verify(target: Path, name: str, repo: Path) -> None:
             for notice in ("LICENSE", "NOTICE"):
                 if jar.read(f"META-INF/{notice}") != (repo / notice).read_bytes():
                     raise ValueError(f"{notice} differs in the {platform} JAR")
+            if core is not None and jar.read(folder + libraries[0]) != (core / platform / libraries[0]).read_bytes():
+                raise ValueError(f"{libraries[0]} in the {platform} JAR differs from the core release")
             for kind, library in zip(("library", "bridge"), libraries):
                 actual[f"{platform}.{kind}"] = check_library(jar.read(folder + library), platform, library)
     if len(lines) != len(expected) or expected != actual:
@@ -119,13 +131,14 @@ def main(argv: list[str] | None = None) -> None:
     verify_command = commands.add_parser("verify")
     verify_command.add_argument("target", type=Path)
     verify_command.add_argument("name", help="artifact name with version, for example pyloros-0.2.0")
+    verify_command.add_argument("--core", type=Path, help="output of core_libraries.py")
     args = parser.parse_args(argv)
     repo = Path(__file__).resolve().parent.parent
     try:
         if args.command == "stage":
             stage(args.input, args.output, repo)
         else:
-            verify(args.target, args.name, repo)
+            verify(args.target, args.name, repo, args.core)
     except (KeyError, OSError, ValueError, zipfile.BadZipFile) as error:
         sys.exit(f"natives JARs: {error}")
 

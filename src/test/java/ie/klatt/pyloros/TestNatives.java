@@ -30,6 +30,8 @@ import java.util.regex.Pattern;
  */
 final class TestNatives {
     private static final String WIN_STAGE_PREFIX = ".pyloros-java-test-";
+    private static final Pattern STAGE_NAME =
+            Pattern.compile(Pattern.quote(WIN_STAGE_PREFIX) + "([0-9]{1,18})-.+");
     private static final Pattern SID_PATTERN = Pattern.compile("S-1-[0-9]+(?:-[0-9]+)+");
 
     private static Path stagedSource;
@@ -116,17 +118,18 @@ final class TestNatives {
         if (!Files.isDirectory(base)) {
             return;
         }
-        String ownPrefix = WIN_STAGE_PREFIX + ProcessHandle.current().pid() + "-";
         try (var entries = Files.list(base)) {
-            entries.filter(p -> {
-                Path name = p.getFileName();
-                return name != null
-                        && name.toString().startsWith(WIN_STAGE_PREFIX)
-                        && !name.toString().startsWith(ownPrefix);
-            }).forEach(TestNatives::deleteTreeQuietly);
+            entries.filter(TestNatives::isStaleStageDir).forEach(TestNatives::deleteTreeQuietly);
         } catch (IOException ignored) {
             // Best-effort sweep of unlocked directories from previous exited test runs.
         }
+    }
+
+    /** The name contains the process ID. A running process may be between creating and loading the DLLs. */
+    static boolean isStaleStageDir(Path dir) {
+        Matcher name = STAGE_NAME.matcher(String.valueOf(dir.getFileName()));
+        return name.matches()
+                && ProcessHandle.of(Long.parseLong(name.group(1))).filter(ProcessHandle::isAlive).isEmpty();
     }
 
     private static void deleteTreeQuietly(Path root) {

@@ -3,6 +3,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -68,6 +69,16 @@ class NativesJarsTest(unittest.TestCase):
         self.verify()
         self.stage()  # replaces the previous layout
 
+    def test_library_must_match_the_core_release(self):
+        core = self.root / "core"
+        write_input(core)
+        command = ["verify", str(self.target), NAME, "--core", str(core)]
+        self.stage()
+        self.pack()
+        natives_jars.main(command)
+        (core / "macos-aarch64" / "libpyloros.dylib").write_bytes(fake_library("macos-aarch64", "another"))
+        self.assert_refused("macos-aarch64 JAR differs from the core release", lambda: natives_jars.main(command))
+
     def test_refuses_missing_platform_and_extra_file(self):
         extra = self.input / "linux-x86_64" / "notes.txt"
         extra.write_text("x")
@@ -103,6 +114,20 @@ class NativesJarsTest(unittest.TestCase):
         library.write_bytes(library.read_bytes() + b"changed")
         self.pack()
         self.assert_refused("do not match", self.verify)
+
+    def test_verify_refuses_repeated_entry(self):
+        self.stage()
+        for suffix, entry in (
+            ("", natives_jars.DIGESTS),
+            ("-natives-linux-x86_64", f"{natives_jars.PACKAGE}/natives/linux-x86_64/libpyloros.so"),
+        ):
+            with self.subTest(suffix=suffix):
+                self.pack()
+                with zipfile.ZipFile(self.target / f"{NAME}{suffix}.jar", "a") as jar, \
+                        warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    jar.writestr(entry, jar.read(entry))
+                self.assert_refused("Repeated entries", self.verify)
 
     def test_verify_refuses_extra_entry_and_missing_jar(self):
         self.stage()
