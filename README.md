@@ -4,22 +4,36 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 (`include/pyloros/pyloros.h` in the core repository, frozen at SHA-256
 `3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`).
 
-**Status: early preview.** Version 0.1.1 is on
-[Maven Central](https://central.sonatype.com/artifact/ie.klatt.pyloros/pyloros/0.1.1):
+Version 1.2.0 is for libpyloros 1.2.0. Add the classes and the native libraries for
+each platform on which your application runs:
 
 ```xml
 <dependency>
   <groupId>ie.klatt.pyloros</groupId>
   <artifactId>pyloros</artifactId>
-  <version>0.1.1</version>
+  <version>1.2.0</version>
+</dependency>
+<dependency>
+  <groupId>ie.klatt.pyloros</groupId>
+  <artifactId>pyloros</artifactId>
+  <version>1.2.0</version>
+  <classifier>natives-linux-x86_64</classifier>
+  <scope>runtime</scope>
 </dependency>
 ```
 
-**Version 0.1.1 contains Java classes only.** It does not include libpyloros or the
-JNI bridge. Take libpyloros from the SDK archives of the
-[core v1.1.0 release](https://github.com/mateusz-klatt/pyloros/releases/tag/v1.1.0)
-and build the bridge from `native/` in this repository
-(see [Against the real libpyloros](#against-the-real-libpyloros)).
+| Classifier | Platform |
+| --- | --- |
+| `natives-linux-x86_64`, `natives-linux-aarch64` | Linux with glibc 2.38 and `GLIBCXX_3.4.32` or newer, for example Ubuntu 24.04 |
+| `natives-macos-aarch64`, `natives-macos-x86_64` | macOS 15 or newer, Apple silicon and Intel |
+| `natives-windows-x86_64` | Windows 10 or newer on x64 |
+
+Each of these JARs has libpyloros from the
+[core release](https://github.com/mateusz-klatt/pyloros/releases) and the JNI bridge.
+The macOS files are signed with an Apple Developer ID and notarized. The Windows files
+have an Authenticode signature. `NativeLibraries.loadBundled` loads them.
+The [GitHub releases](https://github.com/mateusz-klatt/pyloros-java/releases) have the
+same files as Maven Central.
 
 ## Layout
 
@@ -73,8 +87,7 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
   apply to that directory. On Windows, use one inside the user profile, for example under
   `%LOCALAPPDATA%`, never `ProgramData` or a shared directory: the bridge checks
   permissions only after the files are written. The digests detect changed files on disk,
-  not a replaced JAR. **No release contains these JARs yet**, so the call throws
-  `UnsupportedOperationException` for now.
+  not a replaced JAR. Without a JAR for the current platform the call fails.
 * `VERIFIED` is reported only after this binding saw its own display ACK succeed.
 * `PromptHandler.display` must return only after the prompt is on screen; throw on failure.
 * A proof that arrived before the display ACK is `EARLY_RESPONSE` unless
@@ -109,8 +122,9 @@ mvn verify -Preal-lib -Dpyloros.nativeDir="$PWD/build/real"
 The real library is copied next to the bridge as `libpyloros.so` (`libpyloros.dylib` on
 macOS). Its soname or install name must match that file name. The JaCoCo floors apply only
 to the test-double run. On Linux, CI runs the `real-lib` profile and the console demo
-against a pinned build of libpyloros (`scripts/test_demo.sh`). On macOS, CI uses only the
-test double. The Windows job runs the contract tests and checks the imports of
+against a pinned build of libpyloros (`scripts/test_demo.sh`). On macOS, this CI uses only
+the test double. The release workflow (`natives.yml`) runs the `real-lib` profile on all
+five platforms with the released library. The Windows job runs the contract tests and checks the imports of
 `pyloros_jni.dll`, also with the test double and without the JaCoCo floors.
 
 ## CI

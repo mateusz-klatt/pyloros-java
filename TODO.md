@@ -6,13 +6,10 @@
   The Windows loader rules below must hold before the first release that ships
   native libraries.
 * Inspect the installed artifacts for every RID (win-x64, linux-x64, linux-arm64,
-  osx-arm64): rpath/runpath, exported symbols (only `JNI_OnLoad` in the bridge),
+  osx-arm64, osx-x64): rpath/runpath, exported symbols (only `JNI_OnLoad` in the bridge),
   dependencies match the core contract (no exported OpenSSL symbols; the library
   coexists in-process with the platform TLS stack), no absolute build paths.
   `scripts/check_bridge.py` and `native/cmake/verify_windows_bridge.cmake` check the bridge.
-* Build the `natives-<platform>` JARs (`scripts/natives_jars.py`, Maven profile `natives`)
-  in the release workflow from signed files, with the core THIRD_PARTY_NOTICES (OpenSSL).
-* Run the contract test against the real libpyloros, not only the test double.
 
 # Windows loader (pyloros.dll and pyloros_jni.dll)
 
