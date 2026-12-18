@@ -53,6 +53,7 @@ jobs:
           name: core-libraries
           path: ${{ runner.temp }}/natives
           if-no-files-found: error
+          overwrite: true
           retention-days: 3
 
   bridge:
@@ -127,6 +128,7 @@ jobs:
           name: unsigned-bridge-${{ matrix.platform }}
           path: build/unsigned/${{ matrix.bridge }}
           if-no-files-found: error
+          overwrite: true
           retention-days: 3
 
   # A separate job, because Maven downloads and runs plugins. They must not be able to change

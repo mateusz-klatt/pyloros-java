@@ -234,6 +234,7 @@ jobs:
           name: maven-dryrun-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/maven-dryrun-bundle
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
   signer:
@@ -768,4 +769,5 @@ jobs:
           name: maven-release-checksums-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/maven-release-checksums.txt
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
