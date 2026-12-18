@@ -25,7 +25,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows waits for a non-pthread test double; see TODO.md.
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
@@ -116,6 +115,37 @@ jobs:
             --quick-generate-key "Pyloros CI Ephemeral Signing Test" default default never <<<"$passphrase"
           mvn -B -ntp -P release verify -DskipTests -DskipITs
           bash scripts/verify_release_artifacts.sh --verify-signatures
+
+  test-windows:
+    name: test (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # Release settings: static CRT, and imports limited to Windows system DLLs.
+      - name: Build the test double and the JNI bridge, then check the bridge imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S native -B build/native -G "Visual Studio 17 2022" -A x64 \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build/native --config Release --parallel
+          ctest --test-dir build/native -C Release --output-on-failure --no-tests=error
+
+      # The JaCoCo floors are measured on Linux and macOS. Windows takes other branches.
+      - name: Contract tests and the jar licence check
+        shell: bash
+        run: mvn -B -ntp verify -Djacoco.skip=true "-Dpyloros.nativeDir=$(cygpath -m "$PWD/build/native/Release")"
 
   sonar:
     name: sonar
