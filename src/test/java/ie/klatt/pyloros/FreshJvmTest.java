@@ -22,7 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** Runs {@link FreshJvmProbe} in child JVMs, with the mock's ABI overridden where needed. */
 class FreshJvmTest {
-    private static String run(String mode, String abi, String... extraArgs)
+    static String run(String mode, String abi, String... extraArgs)
             throws IOException, InterruptedException {
         Path java = Path.of(System.getProperty("java.home"), "bin",
                 TestNatives.windows() ? "java.exe" : "java");
@@ -190,9 +190,9 @@ class FreshJvmTest {
         }
     }
 
-    private record WinToolResult(int exitCode, String output) {}
+    record WinToolResult(int exitCode, String output) {}
 
-    private static String system32(String exe) {
+    static String system32(String exe) {
         String root = System.getenv("SystemRoot");
         if (root == null || root.isEmpty()) {
             root = "C:\\Windows";
@@ -209,19 +209,25 @@ class FreshJvmTest {
         throw new IllegalStateException("no free Windows drive letter for alias test");
     }
 
-    private static WinToolResult execWinTool(boolean requireZero, String... cmd)
+    static WinToolResult execWinTool(boolean requireZero, String... cmd)
             throws IOException, InterruptedException {
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        return execWinTool(requireZero, new ProcessBuilder(cmd));
+    }
+
+    static WinToolResult execWinTool(boolean requireZero, ProcessBuilder command)
+            throws IOException, InterruptedException {
+        String tool = command.command().get(0);
+        Process p = command.redirectErrorStream(true).start();
         byte[] bytes = p.getInputStream().readAllBytes();
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "command timed out: " + cmd[0]);
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "command timed out: " + tool);
         String out = new String(bytes, StandardCharsets.UTF_8).trim();
         if (requireZero) {
-            assertEquals(0, p.exitValue(), cmd[0] + " failed: " + out);
+            assertEquals(0, p.exitValue(), tool + " failed: " + out);
         }
         return new WinToolResult(p.exitValue(), out);
     }
 
-    private static void deleteWindowsScratch(Path scratch) {
+    static void deleteWindowsScratch(Path scratch) {
         // Remove junctions before walking contents so targets are never traversed through links.
         for (String linkName : List.of("junc-untrusted", "junc-trusted")) {
             Path link = scratch.resolve(linkName);
