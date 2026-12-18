@@ -80,7 +80,16 @@ code is single-use.
 2. After approval, the hardware step prints the release metadata and single-use
    comparison code.
 
-   ![Hardware step prompt](images/gh-hardware-step.png)
+   ```text
+   Reader check only | PIV P-256 | ie.klatt.pyloros:pyloros:<version>
+   Commit <commit SHA>
+   Run <run ID> | attempt <attempt>
+   <prompt with the comparison code>
+   Pyloros hardware approval VERIFIED (PIV P-256)
+   ```
+
+   The last line appears only after the token was verified. The first line starts with
+   `Upload for validation` or `Upload and publish` for a live release.
 
 3. Pyloros Tray shows the same comparison code. Compare it with the Actions
    log, then present the token to the reader.
@@ -147,10 +156,13 @@ builds the selected revision again and signs it with the release GPG key.
      on the exact release commit and tag it.
 
 3. **Dispatch live Central Portal upload**
-   - Dispatch **Release Maven Central** with `ref=<exact release commit SHA or tag>`,
+   - Dispatch **Release Maven Central** with `ref=<exact release commit SHA>`,
      `dry_run=false`, `reader_only=false` and `auto_publish=false` (recommended default so the
      validated bundle can be inspected in Central Portal before final release).
-   - Approve the `maven-central` GitHub Environment gate.
+   - Live runs accept only the current tip of `master`, so a tag works only while it
+     points there.
+   - Check the run name before approving the `maven-central` environment. It says
+     `AUTO-PUBLISH` when the run will publish without a manual step in Central Portal.
    - Inspect the validated deployment in Sonatype Central Portal and click
      **Publish** (or re-run with `auto_publish=true` if automated release is
      desired).
