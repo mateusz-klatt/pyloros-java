@@ -69,6 +69,16 @@ class NativesJarsTest(unittest.TestCase):
         self.verify()
         self.stage()  # replaces the previous layout
 
+    def test_library_must_match_the_core_release(self):
+        core = self.root / "core"
+        write_input(core)
+        command = ["verify", str(self.target), NAME, "--core", str(core)]
+        self.stage()
+        self.pack()
+        natives_jars.main(command)
+        (core / "macos-aarch64" / "libpyloros.dylib").write_bytes(fake_library("macos-aarch64", "another"))
+        self.assert_refused("macos-aarch64 JAR differs from the core release", lambda: natives_jars.main(command))
+
     def test_refuses_missing_platform_and_extra_file(self):
         extra = self.input / "linux-x86_64" / "notes.txt"
         extra.write_text("x")

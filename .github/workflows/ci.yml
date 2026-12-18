@@ -130,6 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/test_natives_jars.py
+          python3 -B scripts/test_core_libraries.py
           input="$RUNNER_TEMP/natives-input"
           PYTHONPATH=scripts python3 -B -c 'import pathlib, sys, test_natives_jars; test_natives_jars.write_input(pathlib.Path(sys.argv[1]))' "$input"
           python3 -B scripts/natives_jars.py stage "$input" build/natives
