@@ -102,7 +102,8 @@ The real library is copied next to the bridge as `libpyloros.so` (`libpyloros.dy
 macOS). Its soname or install name must match that file name. The JaCoCo floors apply only
 to the test-double run. On Linux, CI runs the `real-lib` profile and the console demo
 against a pinned build of libpyloros (`scripts/test_demo.sh`). On macOS, CI uses only the
-test double, and there is no Windows job yet.
+test double. The Windows job runs the contract tests and checks the imports of
+`pyloros_jni.dll`, also with the test double and without the JaCoCo floors.
 
 ## CI
 

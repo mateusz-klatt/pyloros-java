@@ -141,10 +141,10 @@ replaces or plants a DLL between the check and `System.load`, or next to our DLL
 
 # CI
 
-* Windows job: the test double uses pthreads; port it (or build it with MinGW) before
-  adding windows-2022 to the matrix.
+* The Windows job uses the test double only. Run the `real-lib` profile there too, once
+  a released `pyloros.dll` is available.
 * JaCoCo floors are the measured 98.9% lines / 89.3% branches (2026-12-15, mock only).
-  Left: the Windows branch without POSIX attributes (needs the Windows job), a foreign
+  Left: the Windows branch without POSIX attributes (the Windows job does not measure coverage), a foreign
   directory owner (needs another account), SHA-256 missing from the JDK, the managed ABI
   check (JNI_OnLoad refuses first), short-circuit branches in the DNS/code checks, and
   the second release of a handle. Close them or exclude them by name, then go to 100%.
