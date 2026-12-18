@@ -178,6 +178,11 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: unsigned-bridge-macos-x86_64
+          path: ${{ runner.temp }}/bridges/macos-x86_64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: unsigned-bridge-windows-x86_64
           path: ${{ runner.temp }}/bridges/windows-x86_64
 
@@ -188,6 +193,7 @@ jobs:
             ${{ needs.natives.outputs.linux-x86_64 }}  linux-x86_64/libpyloros_jni.so
             ${{ needs.natives.outputs.linux-aarch64 }}  linux-aarch64/libpyloros_jni.so
             ${{ needs.natives.outputs.macos-aarch64 }}  macos-aarch64/libpyloros_jni.dylib
+            ${{ needs.natives.outputs.macos-x86_64 }}  macos-x86_64/libpyloros_jni.dylib
             ${{ needs.natives.outputs.windows-x86_64 }}  windows-x86_64/pyloros_jni.dll
         run: bash scripts/stage_release_natives.sh "$RUNNER_TEMP/bridges" "$RUNNER_TEMP/core"
 
@@ -279,7 +285,7 @@ jobs:
   # The two signing jobs use the environment "release", which has only the code signing
   # secrets. They run no Maven, no tests and no downloaded scripts.
   sign-macos:
-    name: Sign and notarize the macOS bridge
+    name: Sign and notarize the macOS bridges
     needs: [build-and-verify, natives]
     if: ${{ !inputs.dry_run && !inputs.reader_only }}
     runs-on: macos-15
@@ -289,18 +295,25 @@ jobs:
       contents: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      sha256: ${{ steps.sign.outputs.sha256 }}
+      macos-aarch64: ${{ steps.sign.outputs.macos-aarch64 }}
+      macos-x86_64: ${{ steps.sign.outputs.macos-x86_64 }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-bridge-macos-aarch64
-          path: ${{ runner.temp }}/macos-unsigned
+          path: ${{ runner.temp }}/macos-unsigned/macos-aarch64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-macos-x86_64
+          path: ${{ runner.temp }}/macos-unsigned/macos-x86_64
 
       - name: Verify unsigned digest, sign with Developer ID and notarize via Apple notarytool
         id: sign
         shell: bash
         env:
-          EXPECTED_SHA256: ${{ needs.natives.outputs.macos-aarch64 }}
+          EXPECTED_ARM64_SHA256: ${{ needs.natives.outputs.macos-aarch64 }}
+          EXPECTED_X86_64_SHA256: ${{ needs.natives.outputs.macos-x86_64 }}
           MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
           MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
@@ -315,9 +328,10 @@ jobs:
             fi
           done
 
-          bridge="$RUNNER_TEMP/macos-unsigned/libpyloros_jni.dylib"
-          test "$(find "$RUNNER_TEMP/macos-unsigned" ! -type d | LC_ALL=C sort)" = "$bridge"
-          printf '%s  %s\n' "$EXPECTED_SHA256" "$bridge" | shasum -a 256 -c -
+          arm64="$RUNNER_TEMP/macos-unsigned/macos-aarch64/libpyloros_jni.dylib"
+          x86_64="$RUNNER_TEMP/macos-unsigned/macos-x86_64/libpyloros_jni.dylib"
+          test "$(find "$RUNNER_TEMP/macos-unsigned" ! -type d | LC_ALL=C sort)" = "$arm64"$'\n'"$x86_64"
+          printf '%s  %s\n' "$EXPECTED_ARM64_SHA256" "$arm64" "$EXPECTED_X86_64_SHA256" "$x86_64" | shasum -a 256 -c -
 
           KEYCHAIN="$RUNNER_TEMP/pyloros-signing.keychain-db"
           KEYCHAIN_PASS="$(openssl rand -hex 24)"
@@ -349,8 +363,10 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN"
           security find-identity -v -p codesigning "$KEYCHAIN" | grep -F "$EXPECTED_MACOS_IDENTITY"
 
-          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$EXPECTED_MACOS_IDENTITY" "$bridge"
-          codesign --verify --strict --verbose=2 "$bridge"
+          for bridge in "$arm64" "$x86_64"; do
+            codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$EXPECTED_MACOS_IDENTITY" "$bridge"
+            codesign --verify --strict --verbose=2 "$bridge"
+          done
           ditto -c -k "$RUNNER_TEMP/macos-unsigned" "$RUNNER_TEMP/notarize.zip"
           xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
             --key "$RUNNER_TEMP/AuthKey.p8" \
@@ -370,18 +386,21 @@ jobs:
           status = data.get("status")
           sub_id = data.get("id", "<unknown>")
           if status != "Accepted":
-              raise SystemExit(f"Apple notarization did not accept the bridge: status={status!r}, id={sub_id!r}")
+              raise SystemExit(f"Apple notarization did not accept the bridges: status={status!r}, id={sub_id!r}")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(f"Apple accepted notarization for the macOS bridge (submission `{sub_id}`)\n\n")
+              summary.write(f"Apple accepted notarization for the macOS bridges (submission `{sub_id}`)\n\n")
           PY
 
-          echo "sha256=$(shasum -a 256 "$bridge" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          {
+            echo "macos-aarch64=$(shasum -a 256 "$arm64" | awk '{print $1}')"
+            echo "macos-x86_64=$(shasum -a 256 "$x86_64" | awk '{print $1}')"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: signed-bridge-macos-aarch64-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/macos-unsigned/libpyloros_jni.dylib
+          name: signed-bridges-macos-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-unsigned
           if-no-files-found: error
           retention-days: 3
 
@@ -435,10 +454,16 @@ jobs:
           retention-days: 3
 
   verify-macos:
-    name: Verify and test the signed macOS bridge
+    name: Verify and test the signed bridge (${{ matrix.platform }})
     needs: [build-and-verify, sign-macos]
     if: ${{ !inputs.dry_run && !inputs.reader_only }}
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-aarch64, os: macos-15, arch: arm64 }
+          - { platform: macos-x86_64, os: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -468,13 +493,15 @@ jobs:
       - name: Verify signed digest, codesign, notarization and architecture
         shell: bash
         env:
-          EXPECTED_SHA256: ${{ needs.sign-macos.outputs.sha256 }}
+          EXPECTED_SHA256: ${{ needs.sign-macos.outputs[matrix.platform] }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          macho="$RUNNER_TEMP/signed/libpyloros_jni.dylib"
-          test "$(find "$RUNNER_TEMP/signed" ! -type d | LC_ALL=C sort)" = "$macho"
+          test "$(uname -m)" = "$ARCH"
+          macho="$RUNNER_TEMP/signed/$PLATFORM/libpyloros_jni.dylib"
           printf '%s  %s\n' "$EXPECTED_SHA256" "$macho" | shasum -a 256 -c -
-          lipo -archs "$macho" | grep -Fx 'arm64'
+          lipo -archs "$macho" | grep -Fx "$ARCH"
           codesign --verify --strict --verbose=2 "$macho"
           codesign -dv --verbose=4 "$macho" 2>&1 | tee "$RUNNER_TEMP/macos-signature.txt"
           grep -Fx "Authority=${EXPECTED_MACOS_IDENTITY}" "$RUNNER_TEMP/macos-signature.txt"
@@ -488,11 +515,11 @@ jobs:
       - name: Run the real-library tests with the signed files
         shell: bash
         env:
-          PLATFORM: macos-aarch64
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           mkdir -p build/pair
-          cp "$RUNNER_TEMP/core-libraries/$PLATFORM/libpyloros.dylib" "$RUNNER_TEMP/signed/libpyloros_jni.dylib" build/pair/
+          cp "$RUNNER_TEMP/core-libraries/$PLATFORM/libpyloros.dylib" "$RUNNER_TEMP/signed/$PLATFORM/libpyloros_jni.dylib" build/pair/
           mvn -B -ntp verify -Preal-lib "-Dpyloros.nativeDir=$PWD/build/pair"
 
   verify-windows:
@@ -653,7 +680,7 @@ jobs:
         if: ${{ !inputs.reader_only }}
         with:
           artifact-ids: ${{ needs.sign-macos.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bridges/macos-aarch64
+          path: ${{ runner.temp }}/bridges
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.reader_only }}
@@ -668,7 +695,8 @@ jobs:
           BRIDGE_DIGESTS: |
             ${{ needs.natives.outputs.linux-x86_64 }}  linux-x86_64/libpyloros_jni.so
             ${{ needs.natives.outputs.linux-aarch64 }}  linux-aarch64/libpyloros_jni.so
-            ${{ needs.sign-macos.outputs.sha256 }}  macos-aarch64/libpyloros_jni.dylib
+            ${{ needs.sign-macos.outputs.macos-aarch64 }}  macos-aarch64/libpyloros_jni.dylib
+            ${{ needs.sign-macos.outputs.macos-x86_64 }}  macos-x86_64/libpyloros_jni.dylib
             ${{ needs.sign-windows.outputs.sha256 }}  windows-x86_64/pyloros_jni.dll
         run: bash scripts/stage_release_natives.sh "$RUNNER_TEMP/bridges" "$RUNNER_TEMP/core"
 

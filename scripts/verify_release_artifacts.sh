@@ -47,7 +47,7 @@ jars = [
     target / f"{base}-javadoc.jar",
 ]
 if with_natives:
-    platforms = ("linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64")
+    platforms = ("linux-x86_64", "linux-aarch64", "macos-aarch64", "macos-x86_64", "windows-x86_64")
     jars += [target / f"{base}-natives-{platform}.jar" for platform in platforms]
     unexpected = set(target.glob(f"{artifact_id}-*.jar")) - set(jars)
     if unexpected:

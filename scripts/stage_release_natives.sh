@@ -9,6 +9,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 expected="linux-aarch64/libpyloros_jni.so
 linux-x86_64/libpyloros_jni.so
 macos-aarch64/libpyloros_jni.dylib
+macos-x86_64/libpyloros_jni.dylib
 windows-x86_64/pyloros_jni.dll"
 
 digests="${BRIDGE_DIGESTS:?}"
@@ -17,7 +18,7 @@ digests="${digests%$'\n'}" # YAML blocks end with a newline.
 names="$(sed -nE 's/^[0-9a-f]{64}  (.*)$/\1/p' <<<"$digests" | LC_ALL=C sort)"
 found="$(cd "$bridges" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort)"
 if [[ "$names" != "$expected" || "$found" != "$expected" || -n "$(find "$bridges" -type l)" ]]; then
-  echo "Expected one digest and one regular file for each of the four bridges" >&2
+  echo "Expected one digest and one regular file for each of the five bridges" >&2
   exit 1
 fi
 (cd "$bridges" && shasum -a 256 --check --strict <<<"$digests")

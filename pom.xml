@@ -286,6 +286,17 @@
                 </configuration>
               </execution>
               <execution>
+                <id>natives-macos-x86_64</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>natives-macos-x86_64</classifier>
+                  <classesDirectory>${pyloros.nativesDir}/macos-x86_64</classesDirectory>
+                </configuration>
+              </execution>
+              <execution>
                 <id>natives-windows-x86_64</id>
                 <phase>package</phase>
                 <goals>

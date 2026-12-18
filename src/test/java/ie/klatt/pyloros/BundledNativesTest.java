@@ -63,7 +63,7 @@ class BundledNativesTest {
     @ParameterizedTest
     @CsvSource({
         "Linux, amd64, linux-x86_64", "Linux, aarch64, linux-aarch64", "Mac OS X, aarch64, macos-aarch64",
-        "Windows Server 2022, amd64, windows-x86_64", "Some OS, riscv64, some_os-riscv64",
+        "Mac OS X, x86_64, macos-x86_64", "Windows Server 2022, amd64, windows-x86_64", "Some OS, riscv64, some_os-riscv64",
     })
     void namesThePlatform(String os, String arch, String expected) {
         assertEquals(expected, BundledNatives.platform(os, arch));

@@ -26,11 +26,13 @@ PIV signature. A simulation result cannot authorize publication.
 
 ## Native libraries
 
-Each release has four `natives-<platform>` JARs with libpyloros and the JNI bridge.
+Each release has five `natives-<platform>` JARs with libpyloros and the JNI bridge:
+Linux and macOS for x86_64 and aarch64, and Windows for x86_64. The macOS files need
+macOS 15 or newer on both architectures.
 
 - **libpyloros** comes from the core release whose archive digests are in
   `native/core-release.sha256`. It is already signed and is never rebuilt here.
-  To use another core release, verify it first, then replace the four lines in a
+  To use another core release, verify it first, then replace the five lines in a
   reviewed pull request.
 - **The bridge** is built from this repository on each platform, without secrets
   (`natives.yml`). A live release then signs the macOS and Windows bridges in the

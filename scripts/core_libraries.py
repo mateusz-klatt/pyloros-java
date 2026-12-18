@@ -22,12 +22,13 @@ CORE_PLATFORMS = {
     "linux-x86_64": "linux_amd64",
     "linux-aarch64": "linux_arm64",
     "macos-aarch64": "darwin_arm64",
+    "macos-x86_64": "darwin_amd64",
     "windows-x86_64": "windows_amd64",
 }
 
 
 def read_pins(text: str) -> dict[str, tuple[str, str]]:
-    """Read `sha256sum` lines for the four archives of one version, as {platform: (name, digest)}."""
+    """Read `sha256sum` lines for the five archives of one version, as {platform: (name, digest)}."""
     digests = {}
     versions = set()
     for line in text.splitlines():
@@ -38,7 +39,7 @@ def read_pins(text: str) -> dict[str, tuple[str, str]]:
         digests[match[4]] = (match[2], match[1])
         versions.add(match[3])
     if set(digests) != set(CORE_PLATFORMS.values()) or len(versions) != 1:
-        raise ValueError("Expected the digests of four archives of one core release")
+        raise ValueError("Expected the digests of five archives of one core release")
     return {platform: digests[core] for platform, core in CORE_PLATFORMS.items()}
 
 

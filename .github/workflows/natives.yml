@@ -21,6 +21,9 @@ on:
       macos-aarch64:
         description: SHA-256 of the unsigned bridge
         value: ${{ jobs.bridge.outputs.macos-aarch64 }}
+      macos-x86_64:
+        description: SHA-256 of the unsigned bridge
+        value: ${{ jobs.bridge.outputs.macos-x86_64 }}
       windows-x86_64:
         description: SHA-256 of the unsigned bridge
         value: ${{ jobs.bridge.outputs.windows-x86_64 }}
@@ -66,6 +69,7 @@ jobs:
           - { platform: linux-x86_64, os: ubuntu-24.04, library: libpyloros.so, bridge: libpyloros_jni.so }
           - { platform: linux-aarch64, os: ubuntu-24.04-arm, library: libpyloros.so, bridge: libpyloros_jni.so }
           - { platform: macos-aarch64, os: macos-15, library: libpyloros.dylib, bridge: libpyloros_jni.dylib }
+          - { platform: macos-x86_64, os: macos-15-intel, library: libpyloros.dylib, bridge: libpyloros_jni.dylib }
           - { platform: windows-x86_64, os: windows-2022, library: pyloros.dll, bridge: pyloros_jni.dll }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -74,6 +78,7 @@ jobs:
       linux-x86_64: ${{ steps.build.outputs.linux-x86_64 }}
       linux-aarch64: ${{ steps.build.outputs.linux-aarch64 }}
       macos-aarch64: ${{ steps.build.outputs.macos-aarch64 }}
+      macos-x86_64: ${{ steps.build.outputs.macos-x86_64 }}
       windows-x86_64: ${{ steps.build.outputs.windows-x86_64 }}
     defaults:
       run:
@@ -103,6 +108,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           LIBRARY: build/core-libraries/${{ matrix.platform }}/${{ matrix.library }}
           BRIDGE: ${{ matrix.bridge }}
+          MACOSX_DEPLOYMENT_TARGET: '15.0' # The same as the core libraries.
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -115,6 +121,9 @@ jobs:
             cmake -S native -B build/bridge -DCMAKE_BUILD_TYPE=Release "-DPYLOROS_REAL_LIBRARY=$PWD/$LIBRARY"
             cmake --build build/bridge --target pyloros_jni
             python3 -B scripts/check_bridge.py "build/bridge/$BRIDGE"
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              vtool -show-build "build/bridge/$BRIDGE" | grep -E '^ *minos 15\.0$'
+            fi
             directory=build/bridge
           fi
           cmp "$LIBRARY" "$directory/$(basename "$LIBRARY")"
@@ -143,6 +152,7 @@ jobs:
           - { platform: linux-x86_64, os: ubuntu-24.04 }
           - { platform: linux-aarch64, os: ubuntu-24.04-arm }
           - { platform: macos-aarch64, os: macos-15 }
+          - { platform: macos-x86_64, os: macos-15-intel }
           - { platform: windows-x86_64, os: windows-2022 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
