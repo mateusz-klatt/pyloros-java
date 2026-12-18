@@ -102,6 +102,38 @@ public final class NativeLibraries {
         DEFAULT.load(library, librarySha256, bridge, bridgeSha256);
     }
 
+    /**
+     * Extracts the libraries from the {@code natives-<platform>} JAR on the class path and loads them.
+     *
+     * <p>The files go to a subdirectory of {@code directory} and stay there for the next start.
+     * The rules of {@link #load} apply to the directory, so a shared temporary directory is refused.
+     *
+     * @param directory existing absolute directory that other users cannot change
+     * @throws UnsupportedOperationException if this release has no libraries for the platform
+     * @throws IllegalStateException         if the natives JAR is missing, or another library is loaded
+     * @throws SecurityException             if the directory, a digest or an extracted file is refused
+     */
+    public static void loadBundled(Path directory) {
+        checkBundleDirectory(directory, DEFAULT_OPS.isWindows());
+        BundledNatives files = BundledNatives.extract(directory,
+                BundledNatives.platform(System.getProperty("os.name", ""), System.getProperty("os.arch", "")),
+                NativeLibraries.class::getResourceAsStream);
+        load(files.library(), files.librarySha256(), files.bridge(), files.bridgeSha256());
+    }
+
+    static void checkBundleDirectory(Path directory, boolean windows) {
+        Objects.requireNonNull(directory, "directory");
+        if (windows) {
+            // The bridge checks owners and DACLs before it loads pyloros.dll.
+            validateWindowsInputPath(directory);
+            return;
+        }
+        if (!directory.isAbsolute() || !directory.normalize().equals(directory)) {
+            throw new IllegalArgumentException("directory must be absolute and normalized");
+        }
+        checkDirectoryPosix(directory);
+    }
+
     static void requireLoaded() {
         DEFAULT.requireLoaded();
     }
@@ -467,7 +499,7 @@ public final class NativeLibraries {
         }
     }
 
-    private static byte[] parseDigest(String expectedHex) {
+    static byte[] parseDigest(String expectedHex) {
         Objects.requireNonNull(expectedHex, "expected SHA-256");
         byte[] expected;
         try {
@@ -481,7 +513,7 @@ public final class NativeLibraries {
         return expected;
     }
 
-    private static MessageDigest newSha256() {
+    static MessageDigest newSha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {

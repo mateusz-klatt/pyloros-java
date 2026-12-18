@@ -67,6 +67,11 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
   refusal of a mapped network drive (`Z:\`) or `subst` alias happens only after the
   bridge image is mapped, permanently refusing further loads in that JVM. A repeated
   call must give the same paths and digests.
+* `NativeLibraries.loadBundled(directory)` takes both files from the
+  `natives-<platform>` JAR on the class path, extracts them into a subdirectory of
+  `directory` and loads them with the digests recorded in the main JAR. The rules above
+  apply to that directory. **No release contains these JARs yet**, so the call throws
+  `UnsupportedOperationException` for now.
 * `VERIFIED` is reported only after this binding saw its own display ACK succeed.
 * `PromptHandler.display` must return only after the prompt is on screen; throw on failure.
 * A proof that arrived before the display ACK is `EARLY_RESPONSE` unless

@@ -75,6 +75,19 @@ public final class FreshJvmProbe {
                 RemoteClient.open(mockConfig).close();
                 System.out.println("probe ok");
             }
+            case "bundled-load" -> {
+                NativeLibraries.loadBundled(Path.of(args[1]));
+                NativeLibraries.loadBundled(Path.of(args[1]));
+                RemoteClient.open(mockConfig).close();
+                System.out.println("probe ok");
+            }
+            case "bundled-refuse" -> {
+                expect(SecurityException.class, "bundled load from " + args[1],
+                        () -> NativeLibraries.loadBundled(Path.of(args[1])));
+                expect(IllegalStateException.class, "open after refused bundled load",
+                        () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
             case "win-native-raw-refuse" -> {
                 System.load(args[1]);
                 byte[] coreSha = HexFormat.of().parseHex(args[4]);

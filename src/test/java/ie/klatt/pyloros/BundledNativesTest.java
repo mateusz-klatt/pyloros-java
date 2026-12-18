@@ -1,0 +1,217 @@
+package ie.klatt.pyloros;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+class BundledNativesTest {
+    private static final String LINUX = "linux-x86_64";
+    private static final byte[] LIBRARY = "library".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] BRIDGE = "bridge".getBytes(StandardCharsets.UTF_8);
+
+    private Path scratch;
+
+    @BeforeEach
+    void createPrivateDirectory() throws IOException {
+        // Next to the native build: unlike the temporary directory, its parents are protected.
+        scratch = Files.createDirectory(TestNatives.dir().resolveSibling(".pyloros-bundle-" + UUID.randomUUID()));
+        if (TestNatives.windows()) {
+            TestNatives.restrictWindowsDirectory(scratch);
+        } else {
+            Files.setPosixFilePermissions(scratch, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @AfterEach
+    void removePrivateDirectory() throws IOException {
+        try (var walk = Files.walk(scratch)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "Linux, amd64, linux-x86_64", "Linux, aarch64, linux-aarch64", "Mac OS X, aarch64, macos-aarch64",
+        "Windows Server 2022, amd64, windows-x86_64", "Some OS, riscv64, some_os-riscv64",
+    })
+    void namesThePlatform(String os, String arch, String expected) {
+        assertEquals(expected, BundledNatives.platform(os, arch));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "linux-x86_64, libpyloros.so, libpyloros_jni.so",
+        "macos-aarch64, libpyloros.dylib, libpyloros_jni.dylib",
+        "windows-x86_64, pyloros.dll, pyloros_jni.dll",
+    })
+    void extractsBothFilesOnce(String platform, String library, String bridge) throws Exception {
+        Map<String, byte[]> resources = bundle(platform, library, LIBRARY, bridge, BRIDGE);
+        BundledNatives first = extract(platform, resources);
+        assertEquals(library, first.library().getFileName().toString());
+        assertEquals(bridge, first.bridge().getFileName().toString());
+        assertEquals(scratch, first.library().getParent().getParent());
+        assertArrayEquals(LIBRARY, Files.readAllBytes(first.library()));
+        assertArrayEquals(BRIDGE, Files.readAllBytes(first.bridge()));
+        assertNoPartialFiles();
+
+        // The second start needs the digests only and does not write the files again.
+        resources.keySet().removeIf(name -> name.startsWith("natives/"));
+        assertEquals(first, extract(platform, resources));
+    }
+
+    @Test
+    void keepsAnotherVersionInItsOwnDirectory() throws Exception {
+        BundledNatives first = extract(LINUX, linuxBundle(LIBRARY));
+        BundledNatives second = extract(LINUX, linuxBundle("new library".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(first.library().getParent().equals(second.library().getParent()));
+        assertArrayEquals(LIBRARY, Files.readAllBytes(first.library()));
+    }
+
+    @Test
+    void refusesAPlatformWithoutDigests() throws Exception {
+        assertThrows(UnsupportedOperationException.class, () -> extract(LINUX, Map.of()));
+        Map<String, byte[]> resources = linuxBundle(LIBRARY);
+        assertThrows(UnsupportedOperationException.class, () -> extract("linux-riscv64", resources));
+        resources.put(BundledNatives.DIGESTS, (LINUX + ".library=" + sha256(LIBRARY)).getBytes(StandardCharsets.UTF_8));
+        assertThrows(UnsupportedOperationException.class, () -> extract(LINUX, resources));
+    }
+
+    @Test
+    void refusesAMissingOrChangedLibrary() throws Exception {
+        Map<String, byte[]> resources = linuxBundle(LIBRARY);
+        String library = "natives/" + LINUX + "/libpyloros.so";
+        resources.put(library, BRIDGE);
+        assertThrows(SecurityException.class, () -> extract(LINUX, resources));
+        resources.remove(library);
+        assertThrows(IllegalStateException.class, () -> extract(LINUX, resources));
+        try (var files = Files.walk(scratch)) {
+            assertEquals(List.of(), files.filter(Files::isRegularFile).toList());
+        }
+    }
+
+    @Test
+    void reportsUnreadableDigestsAndAnUnusableDirectory() throws Exception {
+        InputStream broken = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("broken");
+            }
+        };
+        assertThrows(UncheckedIOException.class, () -> BundledNatives.extract(scratch, LINUX, name -> broken));
+        Map<String, byte[]> resources = linuxBundle(LIBRARY);
+        Path missing = scratch.resolve("missing");
+        assertThrows(UncheckedIOException.class,
+                () -> BundledNatives.extract(missing, LINUX, name -> open(resources, name)));
+    }
+
+    @Test
+    void checksTheDirectoryBeforeItWritesAnything() {
+        Path relative = Path.of("natives");
+        assertThrows(IllegalArgumentException.class, () -> NativeLibraries.loadBundled(relative));
+        Path dotted = scratch.resolve("..").resolve(scratch.getFileName());
+        assertThrows(IllegalArgumentException.class, () -> NativeLibraries.loadBundled(dotted));
+        assertThrows(IllegalArgumentException.class, () -> NativeLibraries.checkBundleDirectory(relative, true));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS) // the bridge checks Windows permissions
+    void refusesADirectoryThatOthersCanChange() throws Exception {
+        Files.setPosixFilePermissions(scratch, PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(scratch));
+        try (var files = Files.list(scratch)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    @Tag("mock") // the probe opens a config path that only the test double accepts
+    void loadsFromANativesJarAndRefusesAChangedFile() throws Exception {
+        String platform = BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        Path jar = scratch.resolve("natives.jar");
+        writeJar(jar, bundle(platform,
+                TestNatives.library().getFileName().toString(), Files.readAllBytes(TestNatives.library()),
+                TestNatives.bridge().getFileName().toString(), Files.readAllBytes(TestNatives.bridge())));
+        String classPath = System.getProperty("java.class.path") + File.pathSeparator + jar;
+        assertEquals("probe ok", FreshJvmTest.runWith(classPath, "bundled-load", null, scratch.toString()));
+        // A new process uses the extracted files.
+        assertEquals("probe ok", FreshJvmTest.runWith(classPath, "bundled-load", null, scratch.toString()));
+
+        Path extracted;
+        try (var files = Files.walk(scratch)) {
+            extracted = files.filter(p -> p.endsWith(TestNatives.library().getFileName())).findFirst().orElseThrow();
+        }
+        Files.write(extracted, LIBRARY);
+        assertEquals("probe ok", FreshJvmTest.runWith(classPath, "bundled-refuse", null, scratch.toString()));
+    }
+
+    private BundledNatives extract(String platform, Map<String, byte[]> resources) {
+        return BundledNatives.extract(scratch, platform, name -> open(resources, name));
+    }
+
+    private static InputStream open(Map<String, byte[]> resources, String name) {
+        byte[] content = resources.get(name);
+        return content == null ? null : new ByteArrayInputStream(content);
+    }
+
+    private static Map<String, byte[]> linuxBundle(byte[] library) throws Exception {
+        return bundle(LINUX, "libpyloros.so", library, "libpyloros_jni.so", BRIDGE);
+    }
+
+    private static Map<String, byte[]> bundle(String platform, String library, byte[] libraryContent,
+                                              String bridge, byte[] bridgeContent) throws Exception {
+        Map<String, byte[]> resources = new HashMap<>();
+        resources.put(BundledNatives.DIGESTS, (platform + ".library=" + sha256(libraryContent) + "\n"
+                + platform + ".bridge=" + sha256(bridgeContent) + "\n").getBytes(StandardCharsets.UTF_8));
+        resources.put("natives/" + platform + "/" + library, libraryContent);
+        resources.put("natives/" + platform + "/" + bridge, bridgeContent);
+        return resources;
+    }
+
+    private static void writeJar(Path jar, Map<String, byte[]> resources) throws IOException {
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            for (Map.Entry<String, byte[]> resource : resources.entrySet()) {
+                out.putNextEntry(new JarEntry("ie/klatt/pyloros/" + resource.getKey()));
+                out.write(resource.getValue());
+                out.closeEntry();
+            }
+        }
+    }
+
+    private static String sha256(byte[] content) {
+        return HexFormat.of().formatHex(NativeLibraries.newSha256().digest(content));
+    }
+
+    private void assertNoPartialFiles() throws IOException {
+        try (var files = Files.walk(scratch)) {
+            assertTrue(files.noneMatch(p -> p.toString().endsWith(".part")));
+        }
+    }
+}
