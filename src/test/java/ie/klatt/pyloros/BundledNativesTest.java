@@ -1,6 +1,7 @@
 package ie.klatt.pyloros;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,6 +13,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -133,12 +136,33 @@ class BundledNativesTest {
     }
 
     @Test
+    void keepsTheFileOfAnotherProcessWhenTheMoveFails() throws Exception {
+        Path missingPart = scratch.resolve("missing.part");
+        Path target = scratch.resolve("libpyloros.so");
+        assertThrows(IOException.class, () -> BundledNatives.moveIntoPlace(missingPart, target));
+        Files.write(target, LIBRARY);
+        BundledNatives.moveIntoPlace(missingPart, target);
+        assertArrayEquals(LIBRARY, Files.readAllBytes(target));
+    }
+
+    @Test
+    void setsPermissionsOnlyWhereTheFileSystemHasThem() throws Exception {
+        Path jar = scratch.resolve("empty.jar");
+        writeJar(jar, Map.of("entry", LIBRARY));
+        try (FileSystem zip = FileSystems.newFileSystem(jar)) {
+            assertEquals(0, BundledNatives.permissions(zip.getPath("/file"), "rw-r--r--").length);
+        }
+        assertEquals(TestNatives.windows() ? 0 : 1, BundledNatives.permissions(scratch, "rw-r--r--").length);
+    }
+
+    @Test
     void checksTheDirectoryBeforeItWritesAnything() {
         Path relative = Path.of("natives");
         assertThrows(IllegalArgumentException.class, () -> NativeLibraries.loadBundled(relative));
         Path dotted = scratch.resolve("..").resolve(scratch.getFileName());
         assertThrows(IllegalArgumentException.class, () -> NativeLibraries.loadBundled(dotted));
         assertThrows(IllegalArgumentException.class, () -> NativeLibraries.checkBundleDirectory(relative, true));
+        assertDoesNotThrow(() -> NativeLibraries.checkBundleDirectory(Path.of("C:\\pyloros"), true));
     }
 
     @Test

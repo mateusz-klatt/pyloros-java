@@ -129,7 +129,7 @@ record BundledNatives(Path library, String librarySha256, Path bridge, String br
         return target;
     }
 
-    private static void moveIntoPlace(Path part, Path target) throws IOException {
+    static void moveIntoPlace(Path part, Path target) throws IOException {
         try {
             Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
@@ -140,7 +140,7 @@ record BundledNatives(Path library, String librarySha256, Path bridge, String br
         }
     }
 
-    private static FileAttribute<?>[] permissions(Path path, String mode) {
+    static FileAttribute<?>[] permissions(Path path, String mode) {
         if (!path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
             return new FileAttribute<?>[0];
         }
