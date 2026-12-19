@@ -14,6 +14,7 @@ wait-repo1: poll repo1.maven.org without credentials or re-upload until every fi
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -367,7 +368,7 @@ def upload_and_wait(
                 headers={"Authorization": auth},
                 data=b"",
             )
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             print(
                 f"Transient network error checking Central Portal deployment {deployment_id} "
                 f"({type(exc).__name__}); retrying..."
@@ -375,20 +376,28 @@ def upload_and_wait(
             code, payload = 0, b""
 
         if 200 <= code < 300:
-            parsed = json.loads(payload.decode("utf-8"))
-            state = str(parsed.get("deploymentState", "UNKNOWN"))
-            if state != last_state:
-                print(f"Central Portal deployment {deployment_id} state: {state}")
-                last_state = state
-            if state in FAILED_STATES:
-                errors = parsed.get("errors")
-                raise ValueError(
-                    f"Central Portal deployment {deployment_id} ended in state {state}: {errors}"
+            try:
+                parsed = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                print(
+                    f"Transient malformed status body for deployment {deployment_id} "
+                    f"({type(exc).__name__}); retrying..."
                 )
-            if wait_until == "validated" and state in VALIDATED_STATES:
-                break
-            if wait_until == "published" and state == "PUBLISHED":
-                break
+                parsed = None
+            if parsed is not None:
+                state = str(parsed.get("deploymentState", "UNKNOWN"))
+                if state != last_state:
+                    print(f"Central Portal deployment {deployment_id} state: {state}")
+                    last_state = state
+                if state in FAILED_STATES:
+                    errors = parsed.get("errors")
+                    raise ValueError(
+                        f"Central Portal deployment {deployment_id} ended in state {state}: {errors}"
+                    )
+                if wait_until == "validated" and state in VALIDATED_STATES:
+                    break
+                if wait_until == "published" and state == "PUBLISHED":
+                    break
         elif code in {401, 403, 404}:
             detail = payload.decode("utf-8", errors="replace").strip()[:500]
             raise ValueError(
@@ -445,7 +454,7 @@ def wait_repo1(
             url = f"{base_url}/{name}"
             try:
                 code, payload = _http_request("GET", url)
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 print(
                     f"Transient network error fetching {name} from {repo1_base} "
                     f"({type(exc).__name__}); retrying..."

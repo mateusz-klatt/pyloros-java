@@ -122,7 +122,7 @@ class UploadCentralBundleTest(unittest.TestCase):
             checksums_sha, bundle_sha = ucb.stage_bundle(target, bundle, VERSION, out)
             expected_auth = "Bearer " + base64.b64encode(b"tok-user:tok-pass").decode("ascii")
 
-            state_script = ["PENDING", "DROP", "VALIDATING", "PUBLISHING"]
+            state_script = ["PENDING", "DROP", "BADJSON", "VALIDATING", "PUBLISHING"]
             seen: dict[str, object] = {"queries": [], "auth": [], "ua": []}
 
             class PortalHandler(BaseHTTPRequestHandler):
@@ -145,6 +145,11 @@ class UploadCentralBundleTest(unittest.TestCase):
                         state = state_script.pop(0) if len(state_script) > 1 else state_script[0]
                         if state == "DROP":
                             self.connection.close()
+                            return
+                        if state == "BADJSON":
+                            self.send_response(200)
+                            self.end_headers()
+                            self.wfile.write(b"{truncated")
                             return
                         self.send_response(200)
                         self.end_headers()
