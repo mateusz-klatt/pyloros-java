@@ -201,6 +201,18 @@ class BundledNativesTest {
         try (var files = Files.list(targetDir)) {
             assertEquals(0, files.count());
         }
+
+        // A newly created target directory is also verified before any file is written into it.
+        Path freshParent = Files.createDirectory(scratch.resolve("fresh-parent"));
+        Files.setPosixFilePermissions(freshParent, PosixFilePermissions.fromString("rwx------"));
+        assertThrows(SecurityException.class, () -> BundledNatives.extract(
+                freshParent, LINUX, name -> open(resources, name),
+                created -> {
+                    throw new SecurityException("refused newly created target");
+                }));
+        try (var files = Files.walk(freshParent)) {
+            assertEquals(List.of(), files.filter(Files::isRegularFile).toList());
+        }
     }
 
     @Test
@@ -239,16 +251,23 @@ class BundledNativesTest {
     @Test
     @EnabledOnOs(OS.WINDOWS)
     void refusesWindowsDirectoryWritableByBroadGroupBeforeWriting() throws Exception {
-        Path sub = Files.createDirectory(scratch.resolve("broad-write"));
-        TestNatives.grantWindowsDirectory(sub, "*S-1-1-0:(OI)(CI)F");
-        AclFileAttributeView view = Files.getFileAttributeView(sub, AclFileAttributeView.class);
-        boolean englishEveryone = view.getAcl().stream()
-                .anyMatch(e -> "everyone".equalsIgnoreCase(e.principal().getName()));
-        Assumptions.assumeTrue(englishEveryone,
-                "Localized Windows broad-group name; native loadCore SID check still enforces");
-        assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(sub));
-        try (var files = Files.list(sub)) {
-            assertEquals(0, files.count());
+        for (String sidGrant : List.of("*S-1-1-0:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)M", "*S-1-5-11:(OI)(CI)M")) {
+            Path sub = Files.createDirectory(scratch.resolve("broad-" + UUID.randomUUID()));
+            TestNatives.grantWindowsDirectory(sub, sidGrant);
+            AclFileAttributeView view = Files.getFileAttributeView(sub, AclFileAttributeView.class);
+            boolean hasEnglishBroad = view.getAcl().stream()
+                    .anyMatch(e -> NativeLibraries.isBroadWindowsPrincipal(e.principal()));
+            if ("true".equalsIgnoreCase(System.getenv("GITHUB_ACTIONS"))) {
+                assertTrue(hasEnglishBroad,
+                        "Expected English Windows CI broad principal for " + sidGrant + " in " + view.getAcl());
+            } else {
+                Assumptions.assumeTrue(hasEnglishBroad,
+                        "Localized Windows broad-group name; native loadCore SID check still enforces");
+            }
+            assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(sub));
+            try (var files = Files.list(sub)) {
+                assertEquals(0, files.count());
+            }
         }
     }
 

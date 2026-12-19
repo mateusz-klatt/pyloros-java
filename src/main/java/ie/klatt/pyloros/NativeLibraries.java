@@ -78,14 +78,20 @@ public final class NativeLibraries {
             AclEntryPermission.WRITE_OWNER);
 
     // Broad well-known Windows groups whose localized English names are refused early from Java.
-    // Never use an English allowlist here (localized Windows uses e.g. BUILTIN\Administratorzy);
-    // the native bridge remains authoritative via Win32 SIDs on every Windows language version.
+    // OpenJDK formats empty-domain SIDs such as S-1-1-0 as "\Everyone", so isBroadWindowsPrincipal
+    // strips an optional leading backslash before lookup. Never use an English allowlist here
+    // (localized Windows uses e.g. BUILTIN\Administratorzy); the native bridge remains authoritative
+    // via Win32 SIDs on every Windows language version.
     private static final Set<String> BROAD_WINDOWS_PRINCIPALS = Set.of(
             "everyone",
             "builtin\\users",
+            "builtin\\guests",
             "nt authority\\authenticated users",
             "nt authority\\interactive",
-            "nt authority\\anonymous logon");
+            "nt authority\\network",
+            "nt authority\\anonymous logon",
+            "application package authority\\all application packages",
+            "application package authority\\all restricted application packages");
 
     static final WindowsDirOps DEFAULT_WINDOWS_DIR_OPS = new WindowsDirOps() {
         @Override
@@ -163,12 +169,12 @@ public final class NativeLibraries {
      * On Windows, Java checks before writing that {@code directory} and its ancestors are real
      * non-reparse directories with readable, non-empty DACLs that do not grant write, delete, or
      * ACL-change permissions to broad groups (such as {@code Everyone}, {@code BUILTIN\Users}, or
-     * {@code NT AUTHORITY\Authenticated Users}), and checks any pre-existing extraction subdirectory
-     * the same way. Because {@code AclFileAttributeView} exposes localized account names rather than
-     * raw SIDs and maps a NULL DACL to an empty list, the native bridge still performs the
-     * authoritative Win32 SID, raw DACL, local-disk, and parent-chain checks before loading
-     * {@code pyloros.dll}. Choose a directory inside the user profile, never {@code ProgramData} or
-     * a shared directory.
+     * {@code NT AUTHORITY\Authenticated Users}), and checks the extraction subdirectory the same
+     * way before writing any file into it. Because {@code AclFileAttributeView} exposes localized
+     * account names rather than raw SIDs, maps a NULL DACL to an empty list, and omits unsupported
+     * or conditional ACE types, the native bridge still performs the authoritative Win32 SID, raw
+     * DACL, local-disk, and parent-chain checks before loading {@code pyloros.dll}. Choose a
+     * directory inside the user profile, never {@code ProgramData} or a shared directory.
      *
      * <p>The digests come from the main JAR. They detect changed files on disk, not a replaced JAR.
      *
@@ -245,7 +251,14 @@ public final class NativeLibraries {
             throw new SecurityException(
                     "Windows library directory must not use symlinks, junctions, or short names");
         }
-        String current = resolvedNorm;
+        checkWindowsDirectoryChain(expectedNorm, ops);
+        if (!resolvedNorm.equals(expectedNorm)) {
+            checkWindowsDirectoryChain(resolvedNorm, ops);
+        }
+    }
+
+    private static void checkWindowsDirectoryChain(String normalizedDir, WindowsDirOps ops) {
+        String current = normalizedDir;
         boolean immediate = true;
         while (current != null) {
             checkWindowsDirectoryNode(Path.of(current), immediate, ops);
@@ -325,7 +338,11 @@ public final class NativeLibraries {
         if (name == null || name.isBlank()) {
             return true;
         }
-        return BROAD_WINDOWS_PRINCIPALS.contains(name.trim().toLowerCase(Locale.ROOT));
+        String normalized = name.trim().toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("\\")) {
+            normalized = normalized.substring(1);
+        }
+        return BROAD_WINDOWS_PRINCIPALS.contains(normalized);
     }
 
     static void requireLoaded() {

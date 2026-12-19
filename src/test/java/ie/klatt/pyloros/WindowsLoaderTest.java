@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -670,14 +671,22 @@ class WindowsLoaderTest {
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(null));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal(null)));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("   ")));
+        assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("\\Everyone")));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("Everyone")));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("BUILTIN\\Users")));
+        assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("BUILTIN\\Guests")));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("NT AUTHORITY\\Authenticated Users")));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("NT AUTHORITY\\INTERACTIVE")));
+        assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("NT AUTHORITY\\NETWORK")));
         assertTrue(NativeLibraries.isBroadWindowsPrincipal(principal("NT AUTHORITY\\ANONYMOUS LOGON")));
+        assertTrue(NativeLibraries.isBroadWindowsPrincipal(
+                principal("APPLICATION PACKAGE AUTHORITY\\ALL APPLICATION PACKAGES")));
+        assertTrue(NativeLibraries.isBroadWindowsPrincipal(
+                principal("APPLICATION PACKAGE AUTHORITY\\ALL RESTRICTED APPLICATION PACKAGES")));
         assertFalse(NativeLibraries.isBroadWindowsPrincipal(principal("BUILTIN\\Administrators")));
         assertFalse(NativeLibraries.isBroadWindowsPrincipal(principal("BUILTIN\\Administratorzy")));
         assertFalse(NativeLibraries.isBroadWindowsPrincipal(principal("ZARZADZANIE NT\\SYSTEM")));
+        assertFalse(NativeLibraries.isBroadWindowsPrincipal(principal("\\Wszyscy")));
     }
 
     @Test
@@ -719,10 +728,10 @@ class WindowsLoaderTest {
                 principal("HOST\\alice"), trustedEntries);
 
         Map<String, NativeLibraries.WindowsDirectoryAcl> acls = new HashMap<>();
-        acls.put("C:\\Users\\Alice\\App", trustedAcl);
-        acls.put("C:\\Users\\Alice", trustedAcl);
-        acls.put("C:\\Users", trustedAcl);
-        acls.put("C:\\", rootAcl);
+        acls.put("c:\\users\\alice\\app", trustedAcl);
+        acls.put("c:\\users\\alice", trustedAcl);
+        acls.put("c:\\users", trustedAcl);
+        acls.put("c:\\", rootAcl);
 
         AtomicReference<Path> resolvedPath = new AtomicReference<>(Path.of("C:\\Users\\Alice\\App"));
         AtomicBoolean failResolve = new AtomicBoolean(false);
@@ -751,14 +760,28 @@ class WindowsLoaderTest {
 
             @Override
             public NativeLibraries.WindowsDirectoryAcl readWindowsDirectoryAcl(Path path) {
-                return acls.get(path.toString());
+                return acls.get(path.toString().toLowerCase(Locale.ROOT));
             }
         };
 
-        // 1. Valid user directory with case-insensitive / forward-slash input walks entire chain to C:\.
+        // 1. Exact-case valid user directory walks its chain once to C:\.
+        assertDoesNotThrow(() -> NativeLibraries.checkBundleDirectory(
+                Path.of("C:\\Users\\Alice\\App"), true, ops));
+        assertEquals(List.of("C:\\Users\\Alice\\App", "C:\\Users\\Alice", "C:\\Users", "C:\\"), visited);
+
+        // Case-different input walks both the supplied spelling and the resolved spelling (case-sensitive NTFS).
+        visited.clear();
         assertDoesNotThrow(() -> NativeLibraries.checkBundleDirectory(
                 Path.of("c:/users/alice/app"), true, ops));
-        assertEquals(List.of("C:\\Users\\Alice\\App", "C:\\Users\\Alice", "C:\\Users", "C:\\"), visited);
+        assertEquals(List.of(
+                "c:\\users\\alice\\app", "c:\\users\\alice", "c:\\users", "c:\\",
+                "C:\\Users\\Alice\\App", "C:\\Users\\Alice", "C:\\Users", "C:\\"), visited);
+
+        // A junction whose target differs only by case is refused on the supplied spelling before extraction.
+        nonDirPath.set("c:\\users\\alice\\app");
+        assertThrows(SecurityException.class,
+                () -> NativeLibraries.checkDirectoryWindows(Path.of("c:/users/alice/app"), ops));
+        nonDirPath.set(null);
 
         // Existing Windows bundle target check passes the same way.
         assertDoesNotThrow(() -> NativeLibraries.checkExistingBundleTarget(
@@ -795,21 +818,21 @@ class WindowsLoaderTest {
         ioFailPath.set(null);
 
         // 4. Ancestor granting DELETE to broad group is refused.
-        acls.put("C:\\Users", new NativeLibraries.WindowsDirectoryAcl(
+        acls.put("c:\\users", new NativeLibraries.WindowsDirectoryAcl(
                 principal("NT AUTHORITY\\SYSTEM"),
                 List.of(aclEntry(AclEntryType.ALLOW, "BUILTIN\\Users",
                         new AclEntryPermission[] { AclEntryPermission.DELETE }))));
         assertThrows(SecurityException.class,
                 () -> NativeLibraries.checkDirectoryWindows(Path.of("C:\\Users\\Alice\\App"), ops));
-        acls.put("C:\\Users", trustedAcl);
+        acls.put("c:\\users", trustedAcl);
 
-        // 5. Direct checkWindowsDirectoryAcl edge cases: null ACL, null owner, broad owner,
+        // 5. Direct checkWindowsDirectoryAcl edge cases: null ACL, null owner, broad owner (\Everyone),
         //    null/empty entries (NULL DACL), null entry, AUDIT type, inherit-only child write, broad write.
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(null, true));
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(
                 new NativeLibraries.WindowsDirectoryAcl(null, trustedEntries), true));
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(
-                new NativeLibraries.WindowsDirectoryAcl(principal("Everyone"), trustedEntries), true));
+                new NativeLibraries.WindowsDirectoryAcl(principal("\\Everyone"), trustedEntries), true));
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(
                 new NativeLibraries.WindowsDirectoryAcl(principal("HOST\\alice"), null), true));
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(
@@ -823,7 +846,7 @@ class WindowsLoaderTest {
                                 new AclEntryPermission[] { AclEntryPermission.READ_DATA }))), true));
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(
                 new NativeLibraries.WindowsDirectoryAcl(principal("HOST\\alice"),
-                        List.of(aclEntry(AclEntryType.ALLOW, "Everyone",
+                        List.of(aclEntry(AclEntryType.ALLOW, "\\Everyone",
                                 new AclEntryPermission[] { AclEntryPermission.WRITE_DATA }))), true));
         assertThrows(SecurityException.class, () -> NativeLibraries.checkWindowsDirectoryAcl(
                 new NativeLibraries.WindowsDirectoryAcl(principal("HOST\\alice"),
