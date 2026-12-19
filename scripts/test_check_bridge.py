@@ -14,6 +14,43 @@ LINUX_DYNAMIC = """
  0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN]
 """
 LINUX_LOADER = " 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-aarch64.so.1]\n"
+LINUX_X86_64_VER_SYMS = """
+Symbol table '.dynsym' contains 4 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND memcpy@GLIBC_2.14 (2)
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND pyloros_client_open_remote
+     3: 0000000000004a10   240 FUNC    GLOBAL DEFAULT   14 JNI_OnLoad
+
+Version symbols section '.gnu.version' contains 4 entries:
+ Addr: 0x0000000000000800  Offset: 0x00000800  Link: 3 (.dynsym)
+  000:   0 (*local*)       2 (GLIBC_2.14)    1 (*global*)      1 (*global*)
+
+Version needs section '.gnu.version_r' contains 1 entry:
+ Addr: 0x0000000000000900  Offset: 0x00000900  Link: 4 (.dynstr)
+  000000: Version: 1  File: libc.so.6  Cnt: 1
+  0x0010:   Name: GLIBC_2.14  Flags: none  Version: 2
+"""
+LINUX_AARCH64_VER_SYMS = """
+Symbol table '.dynsym' contains 5 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  UND __stack_chk_guard@GLIBC_2.17 (2)
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND memcpy@GLIBC_2.17 (3)
+     3: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND pyloros_client_open_remote
+     4: 0000000000004a10   240 FUNC    GLOBAL DEFAULT   14 JNI_OnLoad
+
+Version symbols section '.gnu.version' contains 5 entries:
+ Addr: 0x0000000000000800  Offset: 0x00000800  Link: 3 (.dynsym)
+  000:   0 (*local*)       2 (GLIBC_2.17)    3 (GLIBC_2.17)    1 (*global*)
+
+Version needs section '.gnu.version_r' contains 2 entries:
+ Addr: 0x0000000000000900  Offset: 0x00000900  Link: 4 (.dynstr)
+  000000: Version: 1  File: ld-linux-aarch64.so.1  Cnt: 1
+  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 2
+  0x0020: Version: 1  File: libc.so.6  Cnt: 1
+  0x0030:   Name: GLIBC_2.17  Flags: none  Version: 3
+"""
 MACOS_SYMBOLS = "0000000000000b40 T _JNI_OnLoad\n"
 MACOS_COMMANDS = """bridge:
 Load command 3
@@ -37,13 +74,71 @@ check_aarch64 = partial(check_bridge.check_linux, "linux-aarch64")
 
 class CheckBridgeTest(unittest.TestCase):
     def test_accepts_the_expected_bridge(self):
-        check_x86_64(LINUX_SYMBOLS, LINUX_DYNAMIC)
-        check_aarch64(LINUX_SYMBOLS, LINUX_DYNAMIC + LINUX_LOADER)
+        check_x86_64(LINUX_SYMBOLS, LINUX_DYNAMIC, LINUX_X86_64_VER_SYMS)
+        check_aarch64(LINUX_SYMBOLS, LINUX_DYNAMIC + LINUX_LOADER, LINUX_AARCH64_VER_SYMS)
         check_bridge.check_macos(MACOS_SYMBOLS, MACOS_COMMANDS)
 
     def assert_refused(self, message, check, *output):
         with self.assertRaisesRegex(ValueError, message):
             check(*output)
+
+    def test_refuses_extra_or_missing_loader_symbols_on_aarch64(self):
+        extra_loader_sym = LINUX_AARCH64_VER_SYMS.replace(
+            "     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND memcpy@GLIBC_2.17 (3)",
+            "     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND _dl_find_object@GLIBC_2.17 (2)\n"
+            "     5: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND memcpy@GLIBC_2.17 (3)",
+        )
+        self.assert_refused(
+            "Loader symbols",
+            check_aarch64,
+            LINUX_SYMBOLS,
+            LINUX_DYNAMIC + LINUX_LOADER,
+            extra_loader_sym,
+        )
+
+        missing_loader_sym = LINUX_AARCH64_VER_SYMS.replace(
+            "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  UND __stack_chk_guard@GLIBC_2.17 (2)\n",
+            "",
+        )
+        self.assert_refused(
+            "Loader symbols",
+            check_aarch64,
+            LINUX_SYMBOLS,
+            LINUX_DYNAMIC + LINUX_LOADER,
+            missing_loader_sym,
+        )
+
+        wrong_loader_sym = LINUX_AARCH64_VER_SYMS.replace("__stack_chk_guard", "_dl_mcount")
+        self.assert_refused(
+            "Loader symbols",
+            check_aarch64,
+            LINUX_SYMBOLS,
+            LINUX_DYNAMIC + LINUX_LOADER,
+            wrong_loader_sym,
+        )
+
+        self.assert_refused(
+            "requires readelf -VW --dyn-syms",
+            check_aarch64,
+            LINUX_SYMBOLS,
+            LINUX_DYNAMIC + LINUX_LOADER,
+        )
+
+        self.assert_refused(
+            "Missing .dynsym or .gnu.version_r",
+            check_aarch64,
+            LINUX_SYMBOLS,
+            LINUX_DYNAMIC + LINUX_LOADER,
+            "",
+        )
+
+        self.assert_refused(
+            "Unexpected .gnu.version_r libraries",
+            check_x86_64,
+            LINUX_SYMBOLS,
+            LINUX_DYNAMIC,
+            LINUX_AARCH64_VER_SYMS,
+        )
 
     def test_refuses_extra_or_missing_exports(self):
         for name, check, symbols, rest in (

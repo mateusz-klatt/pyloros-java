@@ -15,11 +15,19 @@ import sys
 from natives_jars import binary_platform
 
 # On aarch64, glibc keeps the stack protector's guard value in the dynamic loader.
+LINUX_LOADER = "ld-linux-aarch64.so.1"
 LINUX_LIBRARIES = {
     "linux-x86_64": {"libpyloros.so", "libc.so.6"},
-    "linux-aarch64": {"libpyloros.so", "libc.so.6", "ld-linux-aarch64.so.1"},
+    "linux-aarch64": {"libpyloros.so", "libc.so.6", LINUX_LOADER},
 }
+AARCH64_LOADER_SYMBOLS = {"__stack_chk_guard"}
 MACOS_LIBRARIES = {"@rpath/libpyloros.dylib", "/usr/lib/libSystem.B.dylib"}
+
+DYNSYM_UND_RE = re.compile(
+    r"^\s*\d+:\s+[0-9a-fA-F]+\s+\S+\s+\S+\s+\S+\s+\S+(?:\s+\[[^\]]+\])?\s+UND\s+([^\s@]+)(?:@+\S+\s+\((\d+)\))?\s*$"
+)
+VERNEED_FILE_RE = re.compile(r"^\s*(?:0x)?[0-9a-fA-F]+:\s+Version:\s+\d+\s+File:\s+(\S+)\s+Cnt:\s+\d+\s*$")
+VERNEED_ENTRY_RE = re.compile(r"^\s*(?:0x)?[0-9a-fA-F]+:\s+Name:\s+\S+\s+Flags:\s+.+?\s+Version:\s+(\d+)\s*$")
 
 
 def require(what: str, actual: list[str], expected: set[str]) -> None:
@@ -27,14 +35,88 @@ def require(what: str, actual: list[str], expected: set[str]) -> None:
         raise ValueError(f"{what}: found {sorted(actual)}, expected {sorted(expected)}")
 
 
-def check_linux(platform: str | None, symbols: str, dynamic: str) -> None:
-    """Check `nm -D --defined-only` and `readelf -dW`. The platform comes from the ELF header."""
+def parse_versioned_undefined_symbols(version_syms: str) -> tuple[dict[int, str], list[tuple[str, int | None]]]:
+    """Parse `.dynsym` undefined symbols and `.gnu.version_r` from `readelf -VW --dyn-syms`."""
+    section: str | None = None
+    saw_dynsym = False
+    saw_verneed = False
+    current_file: str | None = None
+    version_files: dict[int, str] = {}
+    undefined: list[tuple[str, int | None]] = []
+
+    for line in version_syms.splitlines():
+        if line.startswith("Symbol table '.dynsym'"):
+            section = "dynsym"
+            saw_dynsym = True
+            current_file = None
+            continue
+        if line.startswith("Version needs section '.gnu.version_r'"):
+            section = "verneed"
+            saw_verneed = True
+            current_file = None
+            continue
+        if line.startswith("Symbol table ") or line.startswith("Version "):
+            section = None
+            current_file = None
+            continue
+
+        if section == "dynsym":
+            match = DYNSYM_UND_RE.match(line)
+            if match:
+                ver_id = int(match.group(2)) if match.group(2) is not None else None
+                undefined.append((match.group(1), ver_id))
+        elif section == "verneed":
+            file_match = VERNEED_FILE_RE.match(line)
+            if file_match:
+                current_file = file_match.group(1)
+                continue
+            entry_match = VERNEED_ENTRY_RE.match(line)
+            if entry_match:
+                if current_file is None:
+                    raise ValueError(f"Malformed .gnu.version_r entry without File header: {line.strip()}")
+                version_files[int(entry_match.group(1))] = current_file
+
+    if not saw_dynsym or not saw_verneed:
+        raise ValueError("Missing .dynsym or .gnu.version_r section in readelf -VW --dyn-syms output")
+    return version_files, undefined
+
+
+def check_linux(
+    platform: str | None,
+    symbols: str,
+    dynamic: str,
+    version_syms: str | None = None,
+) -> None:
+    """Check `nm -D --defined-only`, `readelf -dW`, and `readelf -VW --dyn-syms`."""
     if platform not in LINUX_LIBRARIES:
         raise ValueError(f"Not a shared library for a supported Linux platform (found: {platform})")
     exports = [line.split()[-1].split("@")[0] for line in symbols.splitlines() if line.strip()]
     require("Exports", exports, {"JNI_OnLoad"})
     require("Libraries", re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic), LINUX_LIBRARIES[platform])
     require("Search paths", re.findall(r"\((?:RPATH|RUNPATH)\).*\[(.*)\]", dynamic), {"$ORIGIN"})
+
+    if version_syms is None:
+        if platform == "linux-aarch64":
+            raise ValueError("Loader symbols check requires readelf -VW --dyn-syms output")
+        return
+
+    version_files, undefined = parse_versioned_undefined_symbols(version_syms)
+    unexpected_verneed = set(version_files.values()) - LINUX_LIBRARIES[platform]
+    if unexpected_verneed:
+        raise ValueError(f"Unexpected .gnu.version_r libraries: {sorted(unexpected_verneed)}")
+
+    for sym_name, ver_id in undefined:
+        if ver_id is not None and ver_id not in version_files:
+            raise ValueError(f"Undefined symbol {sym_name!r} references unknown version index ({ver_id})")
+
+    if platform == "linux-aarch64":
+        loader_ver_ids = {ver_id for ver_id, lib in version_files.items() if lib == LINUX_LOADER}
+        if not loader_ver_ids:
+            raise ValueError(f"Expected {LINUX_LOADER} in .gnu.version_r for linux-aarch64")
+        loader_symbols = [
+            sym_name for sym_name, ver_id in undefined if ver_id in loader_ver_ids
+        ]
+        require("Loader symbols", loader_symbols, AARCH64_LOADER_SYMBOLS)
 
 
 def check_macos(symbols: str, load_commands: str) -> None:
@@ -74,8 +156,12 @@ def main() -> None:
         if sys.platform == "darwin":
             check_macos(run("nm", "-gU", str(bridge)), run("otool", "-l", str(bridge)))
         elif sys.platform == "linux":
-            check_linux(binary_platform(content), run("nm", "-D", "--defined-only", str(bridge)),
-                        run("readelf", "-dW", str(bridge)))
+            check_linux(
+                binary_platform(content),
+                run("nm", "-D", "--defined-only", str(bridge)),
+                run("readelf", "-dW", str(bridge)),
+                run("readelf", "-VW", "--dyn-syms", str(bridge)),
+            )
         else:
             raise ValueError(f"Unsupported platform: {sys.platform}")
         check_source_path(content, Path(__file__).resolve().parent.parent)
