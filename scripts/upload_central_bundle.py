@@ -48,6 +48,7 @@ CHECKSUM_ALGORITHMS = {
 }
 VALIDATED_STATES = frozenset({"VALIDATED", "PUBLISHING", "PUBLISHED"})
 FAILED_STATES = frozenset({"FAILED", "DROPPED"})
+KNOWN_STATES = VALIDATED_STATES | FAILED_STATES | frozenset({"PENDING", "VALIDATING"})
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -303,6 +304,26 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise ValueError(f"Unexpected HTTP {code} redirect from {req.full_url}")
 
 
+def _read_bounded(stream, deadline: float | None) -> bytes:
+    chunks: list[bytes] = []
+    while True:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("HTTP response exceeded deadline")
+            fp = getattr(stream, "fp", None)
+            fp = getattr(fp, "fp", fp)
+            raw_sock = getattr(fp, "raw", None)
+            sock = getattr(raw_sock, "_sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                sock.settimeout(remaining)
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _http_request(
     method: str,
     url: str,
@@ -310,8 +331,15 @@ def _http_request(
     headers: dict[str, str] | None = None,
     data: bytes | None = None,
     timeout: float = HTTP_TIMEOUT_SECONDS,
+    deadline: float | None = None,
     allow_redirects: bool = False,
 ) -> tuple[int, bytes]:
+    eff_timeout = float(timeout)
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("HTTP request exceeded deadline")
+        eff_timeout = min(eff_timeout, remaining)
     req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     opener = (
@@ -320,11 +348,11 @@ def _http_request(
         else urllib.request.build_opener(_NoRedirectHandler())
     )
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
+        with opener.open(req, timeout=eff_timeout) as resp:
+            return resp.status, _read_bounded(resp, deadline)
     except urllib.error.HTTPError as err:
         with err:
-            body = err.read()
+            body = _read_bounded(err, deadline)
         return err.code, body
 
 
@@ -401,7 +429,10 @@ def upload_and_wait(
     deployment_id = resp_body.decode("utf-8", errors="replace").strip().strip('"')
     if not UUID_RE.fullmatch(deployment_id):
         raise ValueError(
-            f"Central Portal returned an unexpected deploymentId format ({len(resp_body)} bytes)"
+            f"Central Portal returned HTTP {status} with an unexpected deploymentId format "
+            f"({len(resp_body)} bytes). Check Sonatype Central Portal for any accepted "
+            "deployment before re-running; the signed files and checksums.txt are already "
+            "preserved in the maven-release artifact."
         )
 
     print(f"Uploaded bundle to Central Portal: deploymentId={deployment_id} ({publishing_type})")
@@ -415,18 +446,19 @@ def upload_and_wait(
     deadline = time.monotonic() + wait_max_time
     last_state = "UNKNOWN"
     reached_target = False
+    handed_off = False
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        req_timeout = max(0.5, min(float(HTTP_TIMEOUT_SECONDS), remaining))
         try:
             code, payload = _http_request(
                 "POST",
                 status_url,
                 headers={"Authorization": auth},
                 data=b"",
-                timeout=req_timeout,
+                timeout=HTTP_TIMEOUT_SECONDS,
+                deadline=deadline,
             )
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             print(
@@ -451,7 +483,15 @@ def upload_and_wait(
                 )
                 parsed = None
             if parsed is not None:
-                state = str(parsed.get("deploymentState", "UNKNOWN"))
+                raw_state = parsed.get("deploymentState")
+                if isinstance(raw_state, str) and raw_state in KNOWN_STATES:
+                    state = raw_state
+                else:
+                    print(
+                        f"Central Portal deployment {deployment_id} returned an unexpected "
+                        "deploymentState value; treating as UNKNOWN"
+                    )
+                    state = "UNKNOWN"
                 if state != last_state:
                     print(f"Central Portal deployment {deployment_id} state: {state}")
                     last_state = state
@@ -471,6 +511,20 @@ def upload_and_wait(
                         break
         elif code in {401, 403, 404}:
             detail = _sanitize_portal_error(code, payload, secrets_to_mask)
+            if allow_pending_timeout:
+                print(
+                    f"::warning::Central Portal accepted deployment {deployment_id} before "
+                    f"status polling returned HTTP {code} ({detail}); handing off to "
+                    "wait-maven-central so Re-run failed jobs never uploads a second bundle."
+                )
+                _append_file(
+                    step_summary,
+                    f"\nCentral Portal status polling returned HTTP {code} after deployment "
+                    f"`{deployment_id}` was accepted; downstream `Wait for Maven Central "
+                    "publication` will verify `repo1.maven.org` without re-uploading.\n",
+                )
+                handed_off = True
+                break
             raise ValueError(
                 f"Central Portal status check failed for deployment {deployment_id} "
                 f"(HTTP {code}): {detail}"
@@ -483,7 +537,7 @@ def upload_and_wait(
             break
         time.sleep(min(float(poll_interval), remaining))
 
-    if not reached_target:
+    if not reached_target and not handed_off:
         if allow_pending_timeout:
             print(
                 f"::warning::Central Portal accepted deployment {deployment_id} "
@@ -547,10 +601,11 @@ def wait_repo1(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            req_timeout = max(0.5, min(float(HTTP_TIMEOUT_SECONDS), remaining))
             url = f"{base_url}/{name}"
             try:
-                code, payload = _http_request("GET", url, timeout=req_timeout)
+                code, payload = _http_request(
+                    "GET", url, timeout=HTTP_TIMEOUT_SECONDS, deadline=deadline
+                )
             except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 print(
                     f"Transient network error fetching {name} from {repo1_base} "

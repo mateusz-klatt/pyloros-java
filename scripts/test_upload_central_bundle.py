@@ -122,7 +122,15 @@ class UploadCentralBundleTest(unittest.TestCase):
             checksums_sha, bundle_sha = ucb.stage_bundle(target, bundle, VERSION, out)
             expected_auth = "Bearer " + base64.b64encode(b"tok-user:tok-pass").decode("ascii")
 
-            state_script = ["PENDING", "DROP", "BADJSON", "ARRAYJSON", "VALIDATING", "PUBLISHING"]
+            state_script = [
+                "PENDING",
+                "DROP",
+                "BADJSON",
+                "ARRAYJSON",
+                "INJECT_STATE",
+                "VALIDATING",
+                "PUBLISHING",
+            ]
             seen: dict[str, object] = {"queries": [], "auth": [], "ua": [], "upload_status": 201}
 
             class PortalHandler(BaseHTTPRequestHandler):
@@ -166,6 +174,17 @@ class UploadCentralBundleTest(unittest.TestCase):
                             self.send_response(200)
                             self.end_headers()
                             self.wfile.write(b"[]")
+                            return
+                        if state == "INJECT_STATE":
+                            self.send_response(200)
+                            self.end_headers()
+                            bad = f"EVIL\ninjected=1 {self.headers.get('Authorization')}"
+                            self.wfile.write(json.dumps({"deploymentState": bad}).encode("utf-8"))
+                            return
+                        if state == "STATUS_403":
+                            self.send_response(403)
+                            self.end_headers()
+                            self.wfile.write(b"forbidden")
                             return
                         self.send_response(200)
                         self.end_headers()
@@ -287,6 +306,32 @@ class UploadCentralBundleTest(unittest.TestCase):
             )
             self.assertEqual(pending_id, DEPLOYMENT_ID)
             self.assertIn("deployment-state=VALIDATING", pending_out.read_text(encoding="utf-8"))
+
+            # With allow_pending_timeout=True, status 403 after an accepted deploymentId hands off
+            # instead of failing the upload job, and never injects raw deploymentState into GITHUB_OUTPUT.
+            state_script[:] = ["INJECT_STATE", "STATUS_403"]
+            err_out = root / "err_out.txt"
+            handoff_id = ucb.upload_and_wait(
+                bundle_zip=bundle,
+                bundle_sha256=bundle_sha,
+                release_dir=out,
+                checksums_sha256=checksums_sha,
+                version=VERSION,
+                auto_publish=True,
+                wait_until="validated",
+                wait_max_time=5,
+                poll_interval=1,
+                api_base=stub.base_url,
+                username="tok-user",
+                password="tok-pass",
+                allow_pending_timeout=True,
+                github_output=err_out,
+            )
+            self.assertEqual(handoff_id, DEPLOYMENT_ID)
+            err_out_text = err_out.read_text(encoding="utf-8")
+            self.assertIn("deployment-state=UNKNOWN", err_out_text)
+            self.assertNotIn("injected=1", err_out_text)
+            self.assertNotIn(raw_token, err_out_text)
 
     def test_wait_repo1_retries_404_verifies_digests_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
