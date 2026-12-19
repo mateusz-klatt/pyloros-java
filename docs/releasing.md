@@ -210,20 +210,21 @@ builds the selected revision again and signs it with the release GPG key.
      (`-Dpyloros.central.skipUpload=true`), verifies that `central-bundle.zip`
      matches the signed files byte for byte, uploads the `maven-release-<version>-<run_id>`
      workflow artifact (with `checksums.txt`) **before** contacting Sonatype Central
-     Portal, uploads that exact verified bundle, waits up to `waitMaxTime` (`3600` seconds)
-     for Central Portal validation, and verifies after upload that the files did not
-     change. If Central Portal accepted the upload (`deploymentId` recorded) and validation
-     is still in progress after `3600` seconds, this job warns and hands off to
-     `Wait for Maven Central publication` so that **Re-run failed jobs** never uploads a
-     second bundle.
+     Portal, submits that exact verified in-memory bundle once (`--wait-until none`),
+     and records `deploymentId` in the job outputs and summary. Because validation and
+     publication waiting happen in the separate downstream job, **Re-run failed jobs**
+     never repeats token approval, GPG signing, or upload after Central Portal accepts
+     a deployment.
    - In both `auto_publish=true` and `auto_publish=false` modes, the separate
      `Wait for Maven Central publication` job (with no release credentials and no upload)
-     waits up to `3600` seconds for
+     verifies the preserved `maven-release` artifact against `checksums-sha256` and waits
+     up to `3600` seconds for
      `https://repo1.maven.org/maven2/ie/klatt/pyloros/pyloros/<version>/` to serve
      every file with the exact SHA-256 from `checksums.txt` before **Attest the released
      files** and **Create the draft GitHub release** can run. When `auto_publish=false`,
-     click **Publish** in Central Portal; if `Wait for Maven Central publication` times out
-     before publication completes, use **Re-run failed jobs** after clicking **Publish**.
+     inspect the deployment by `deploymentId` in Central Portal and click **Publish**;
+     if `Wait for Maven Central publication` times out before publication completes, use
+     **Re-run failed jobs** after clicking **Publish**.
    - The last job leaves a draft release `v<version>` with the same files as on
      Maven Central, their signatures and `checksums.txt`.
    - Wait until Maven Central shows the version. Check that the tag does not exist

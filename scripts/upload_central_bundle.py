@@ -23,6 +23,7 @@ import re
 import secrets
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -306,6 +307,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _read_bounded(stream, deadline: float | None) -> bytes:
     chunks: list[bytes] = []
+    read_fn = getattr(stream, "read1", stream.read)
     while True:
         if deadline is not None:
             remaining = deadline - time.monotonic()
@@ -317,7 +319,7 @@ def _read_bounded(stream, deadline: float | None) -> bytes:
             sock = getattr(raw_sock, "_sock", None)
             if sock is not None and hasattr(sock, "settimeout"):
                 sock.settimeout(remaining)
-        chunk = stream.read(65536)
+        chunk = read_fn(65536)
         if not chunk:
             break
         chunks.append(chunk)
@@ -340,20 +342,46 @@ def _http_request(
         if remaining <= 0:
             raise TimeoutError("HTTP request exceeded deadline")
         eff_timeout = min(eff_timeout, remaining)
-    req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    opener = (
-        urllib.request.build_opener()
-        if allow_redirects
-        else urllib.request.build_opener(_NoRedirectHandler())
-    )
-    try:
-        with opener.open(req, timeout=eff_timeout) as resp:
-            return resp.status, _read_bounded(resp, deadline)
-    except urllib.error.HTTPError as err:
-        with err:
-            body = _read_bounded(err, deadline)
-        return err.code, body
+
+    def _perform() -> tuple[int, bytes]:
+        req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        opener = (
+            urllib.request.build_opener()
+            if allow_redirects
+            else urllib.request.build_opener(_NoRedirectHandler())
+        )
+        try:
+            with opener.open(req, timeout=eff_timeout) as resp:
+                return resp.status, _read_bounded(resp, deadline)
+        except urllib.error.HTTPError as err:
+            with err:
+                body = _read_bounded(err, deadline)
+            return err.code, body
+
+    if deadline is None:
+        return _perform()
+
+    result: list[tuple[int, bytes]] = []
+    error: list[BaseException] = []
+    done = threading.Event()
+
+    def _worker() -> None:
+        try:
+            result.append(_perform())
+        except BaseException as exc:
+            error.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    remaining = max(0.0, deadline - time.monotonic())
+    if not done.wait(remaining):
+        raise TimeoutError("HTTP request exceeded wall-clock deadline")
+    if error:
+        raise error[0]
+    return result[0]
 
 
 def _append_file(path: Path | None, text: str) -> None:
@@ -381,7 +409,7 @@ def upload_and_wait(
     github_output: Path | None = None,
     step_summary: Path | None = None,
 ) -> str:
-    if wait_until not in {"validated", "published"}:
+    if wait_until not in {"none", "validated", "published"}:
         raise ValueError(f"Unsupported wait_until state: {wait_until!r}")
     if wait_max_time < 1:
         raise ValueError("wait_max_time must be positive")
@@ -441,6 +469,10 @@ def upload_and_wait(
         step_summary,
         f"\nCentral Portal deployment `{deployment_id}` (`{publishing_type}`).\n",
     )
+
+    if wait_until == "none":
+        _append_file(github_output, "deployment-state=SUBMITTED\n")
+        return deployment_id
 
     status_url = f"{api_base.rstrip('/')}/status?{urllib.parse.urlencode({'id': deployment_id})}"
     deadline = time.monotonic() + wait_max_time
@@ -669,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     upload_p.add_argument("--checksums-sha256", required=True)
     upload_p.add_argument("--version", required=True)
     upload_p.add_argument("--auto-publish", choices=("true", "false"), required=True)
-    upload_p.add_argument("--wait-until", choices=("validated", "published"), default="validated")
+    upload_p.add_argument("--wait-until", choices=("none", "validated", "published"), default="none")
     upload_p.add_argument("--wait-max-time", type=int, default=3600)
     upload_p.add_argument("--poll-interval", type=int, default=10)
     upload_p.add_argument("--allow-pending-timeout", action="store_true")

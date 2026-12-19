@@ -816,7 +816,7 @@ jobs:
           overwrite: true
           retention-days: 30
 
-      - name: Upload the verified bundle to Central Portal and wait for validation
+      - name: Submit the verified bundle to Central Portal
         id: central
         if: ${{ success() && !inputs.reader_only && steps.upload.outcome == 'success' }}
         env:
@@ -835,10 +835,7 @@ jobs:
             --checksums-sha256 "$CHECKSUMS_SHA256" \
             --version "$PROJECT_VERSION" \
             --auto-publish "$AUTO_PUBLISH" \
-            --wait-until validated \
-            --wait-max-time 3600 \
-            --poll-interval 10 \
-            --allow-pending-timeout \
+            --wait-until none \
             --github-output "$GITHUB_OUTPUT" \
             --step-summary "$GITHUB_STEP_SUMMARY"
 

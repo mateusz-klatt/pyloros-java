@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import zipfile
@@ -332,6 +333,72 @@ class UploadCentralBundleTest(unittest.TestCase):
             self.assertIn("deployment-state=UNKNOWN", err_out_text)
             self.assertNotIn("injected=1", err_out_text)
             self.assertNotIn(raw_token, err_out_text)
+
+            # Submit-only mode (--wait-until none) returns immediately after 201 without polling /status.
+            submit_out = root / "submit_out.txt"
+            status_calls_before = len(seen["auth"])
+            submit_id = ucb.upload_and_wait(
+                bundle_zip=bundle,
+                bundle_sha256=bundle_sha,
+                release_dir=out,
+                checksums_sha256=checksums_sha,
+                version=VERSION,
+                auto_publish=False,
+                wait_until="none",
+                wait_max_time=5,
+                poll_interval=1,
+                api_base=stub.base_url,
+                username="tok-user",
+                password="tok-pass",
+                github_output=submit_out,
+            )
+            self.assertEqual(submit_id, DEPLOYMENT_ID)
+            self.assertEqual(len(seen["auth"]), status_calls_before + 1)
+            self.assertIn("deployment-state=SUBMITTED", submit_out.read_text(encoding="utf-8"))
+
+    def test_polling_enforces_single_wall_clock_deadline_on_slow_trickling_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target, bundle = _make_target_and_bundle(root)
+            out = root / "maven-release"
+            checksums_sha, _ = ucb.stage_bundle(target, bundle, VERSION, out)
+            stop_trickle = threading.Event()
+
+            class SlowTrickleHandler(BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    pass
+
+                def do_GET(self):
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    for _ in range(10):
+                        if stop_trickle.is_set():
+                            return
+                        try:
+                            self.wfile.write(b"x" * 10)
+                            self.wfile.flush()
+                        except OSError:
+                            return
+                        stop_trickle.wait(0.25)
+
+            stub = _StubServer(SlowTrickleHandler)
+            self.addCleanup(stop_trickle.set)
+            self.addCleanup(stub.close)
+
+            started = time.monotonic()
+            with self.assertRaisesRegex(ValueError, "Timed out after 1s"):
+                ucb.wait_repo1(
+                    release_dir=out,
+                    checksums_sha256=checksums_sha,
+                    version=VERSION,
+                    repo1_base=stub.base_url,
+                    wait_max_time=1,
+                    poll_interval=1,
+                )
+            elapsed = time.monotonic() - started
+            stop_trickle.set()
+            self.assertLess(elapsed, 1.5, f"Slow trickle exceeded 1s deadline: {elapsed:.2f}s")
 
     def test_wait_repo1_retries_404_verifies_digests_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
