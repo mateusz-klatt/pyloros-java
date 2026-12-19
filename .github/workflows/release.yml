@@ -240,19 +240,30 @@ jobs:
           gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
             --quick-generate-key "Pyloros Release Dry-Run Key" default default never <<<"$passphrase"
 
-          mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
-          bash scripts/verify_release_artifacts.sh --natives --verify-signatures
-          python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
-
           stage_dir="$RUNNER_TEMP/maven-dryrun-bundle"
-          python3 -B scripts/upload_central_bundle.py stage \
-            --target target \
-            --bundle target/central-publishing/central-bundle.zip \
-            --version "$PROJECT_VERSION" \
-            --out "$stage_dir"
+          if [[ "$PROJECT_VERSION" == *-SNAPSHOT ]]; then
+            # central-publishing-maven-plugin stages snapshots separately without central-bundle.zip.
+            mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
+            bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+            python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
+            mkdir -p "$stage_dir"
+            cp "target/pyloros-$PROJECT_VERSION".pom* "target/pyloros-$PROJECT_VERSION"*.jar* "$stage_dir/"
+            (cd "$stage_dir" && sha256sum * > checksums.txt)
+            summary_note="Ephemeral GPG signatures verified for snapshot \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
+          else
+            mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
+            bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+            python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
+            python3 -B scripts/upload_central_bundle.py stage \
+              --target target \
+              --bundle target/central-publishing/central-bundle.zip \
+              --version "$PROJECT_VERSION" \
+              --out "$stage_dir"
+            summary_note="Ephemeral GPG signatures and Central bundle zip verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
+          fi
           {
             echo '## Signed Maven bundle'
-            echo "Ephemeral GPG signatures and Central bundle zip verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
+            echo "$summary_note"
             echo
             echo '| File | SHA-256 |'
             echo '|---|---|'
@@ -827,14 +838,16 @@ jobs:
             --wait-until validated \
             --wait-max-time 3600 \
             --poll-interval 10 \
+            --allow-pending-timeout \
             --github-output "$GITHUB_OUTPUT" \
             --step-summary "$GITHUB_STEP_SUMMARY"
 
-  # Repeatable without another upload to Maven Central when auto_publish=true is slow.
+  # Repeatable without another upload to Maven Central in both auto_publish=true
+  # and auto_publish=false modes; gates attest and draft creation on public repo1 SHA-256 verification.
   wait-maven-central:
     name: Wait for Maven Central publication
     needs: [build-and-verify, publish-maven-central]
-    if: ${{ !inputs.dry_run && !inputs.reader_only && inputs.auto_publish }}
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     permissions:
@@ -867,11 +880,7 @@ jobs:
   attest:
     name: Attest the released files
     needs: [publish-maven-central, wait-maven-central]
-    if: >-
-      ${{ !cancelled() && !inputs.dry_run && !inputs.reader_only
-      && needs.publish-maven-central.result == 'success'
-      && (needs.wait-maven-central.result == 'success'
-          || (!inputs.auto_publish && needs.wait-maven-central.result == 'skipped')) }}
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

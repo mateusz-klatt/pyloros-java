@@ -15,6 +15,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -109,33 +110,30 @@ def parse_checksums(path: Path) -> dict[str, str]:
     return entries
 
 
-def stage_bundle(target_dir: Path, bundle_zip: Path, version: str, out_dir: Path) -> tuple[str, str]:
-    expected = expected_release_files(version)
+def _verify_bundle_zip_bytes(
+    bundle_bytes: bytes,
+    bundle_name: str,
+    version: str,
+    expected_files: dict[str, bytes],
+) -> None:
+    expected = sorted(expected_files)
     expected_set = set(expected)
-    require_regular_file(bundle_zip, "Central bundle zip")
-
-    target_bytes: dict[str, bytes] = {}
-    for name in expected:
-        path = target_dir / name
-        require_regular_file(path, f"Release file {name}")
-        target_bytes[name] = path.read_bytes()
-
     prefix = f"{GROUP_PATH}/{ARTIFACT_ID}/{version}/"
-    with zipfile.ZipFile(bundle_zip, "r") as zf:
+    with zipfile.ZipFile(io.BytesIO(bundle_bytes), "r") as zf:
         raw_names = zf.namelist()
         if len(raw_names) != len(set(raw_names)):
-            raise ValueError(f"Duplicate entries in {bundle_zip.name}")
+            raise ValueError(f"Duplicate entries in {bundle_name}")
         file_entries: dict[str, bytes] = {}
         for entry in raw_names:
             if entry.startswith("/") or entry.startswith("\\") or ".." in PurePosixPath(entry).parts:
-                raise ValueError(f"Unsafe entry path {entry!r} in {bundle_zip.name}")
+                raise ValueError(f"Unsafe entry path {entry!r} in {bundle_name}")
             if entry.endswith("/"):
                 continue
             if not entry.startswith(prefix):
                 raise ValueError(f"Unexpected entry outside {prefix}: {entry!r}")
             rel = entry[len(prefix):]
             if "/" in rel:
-                raise ValueError(f"Unexpected nested entry in {bundle_zip.name}: {entry!r}")
+                raise ValueError(f"Unexpected nested entry in {bundle_name}: {entry!r}")
             file_entries[rel] = zf.read(entry)
 
     missing = sorted(expected_set - set(file_entries))
@@ -143,7 +141,7 @@ def stage_bundle(target_dir: Path, bundle_zip: Path, version: str, out_dir: Path
         raise ValueError(f"Central bundle zip missing signed files: {missing}")
 
     for name in expected:
-        if file_entries[name] != target_bytes[name]:
+        if file_entries[name] != expected_files[name]:
             raise ValueError(f"Central bundle entry differs from target/{name}")
 
     for rel, data in file_entries.items():
@@ -153,23 +151,37 @@ def stage_bundle(target_dir: Path, bundle_zip: Path, version: str, out_dir: Path
         for ext, algo in CHECKSUM_ALGORITHMS.items():
             if rel.endswith(ext) and rel[:-len(ext)] in expected_set:
                 base_name = rel[:-len(ext)]
-                actual_digest = hashlib.new(algo, target_bytes[base_name]).hexdigest()
+                actual_digest = hashlib.new(algo, expected_files[base_name]).hexdigest()
                 try:
                     parts = data.decode("ascii").strip().split()
                 except UnicodeDecodeError as exc:
-                    raise ValueError(f"Non-ASCII checksum file inside {bundle_zip.name}: {rel}") from exc
+                    raise ValueError(f"Non-ASCII checksum file inside {bundle_name}: {rel}") from exc
                 if len(parts) != 1:
-                    raise ValueError(f"Malformed checksum file inside {bundle_zip.name}: {rel}")
+                    raise ValueError(f"Malformed checksum file inside {bundle_name}: {rel}")
                 recorded_digest = parts[0].lower()
                 if recorded_digest != actual_digest:
                     raise ValueError(
-                        f"Checksum mismatch inside {bundle_zip.name} for {rel}: "
+                        f"Checksum mismatch inside {bundle_name} for {rel}: "
                         f"expected {actual_digest}, got {recorded_digest}"
                     )
                 matched = True
                 break
         if not matched:
-            raise ValueError(f"Unexpected extra file in {bundle_zip.name}: {rel!r}")
+            raise ValueError(f"Unexpected extra file in {bundle_name}: {rel!r}")
+
+
+def stage_bundle(target_dir: Path, bundle_zip: Path, version: str, out_dir: Path) -> tuple[str, str]:
+    expected = expected_release_files(version)
+    require_regular_file(bundle_zip, "Central bundle zip")
+
+    target_bytes: dict[str, bytes] = {}
+    for name in expected:
+        path = target_dir / name
+        require_regular_file(path, f"Release file {name}")
+        target_bytes[name] = path.read_bytes()
+
+    bundle_bytes = bundle_zip.read_bytes()
+    _verify_bundle_zip_bytes(bundle_bytes, bundle_zip.name, version, target_bytes)
 
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -183,7 +195,7 @@ def stage_bundle(target_dir: Path, bundle_zip: Path, version: str, out_dir: Path
 
     checksums_bytes = ("\n".join(checksum_lines) + "\n").encode("utf-8")
     (out_dir / "checksums.txt").write_bytes(checksums_bytes)
-    return sha256_bytes(checksums_bytes), sha256_file(bundle_zip)
+    return sha256_bytes(checksums_bytes), sha256_bytes(bundle_bytes)
 
 
 def verify_staged_release(
@@ -235,11 +247,38 @@ def verify_staged_release(
     return manifest
 
 
-def _auth_header(username: str, password: str) -> str:
+def _auth_header(username: str, password: str) -> tuple[str, tuple[str, ...]]:
     if not username or not password:
         raise ValueError("MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD must be non-empty")
     token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
-    return f"Bearer {token}"
+    return f"Bearer {token}", (token, username, password)
+
+
+def _redact_secrets(text: str, secrets_to_mask: tuple[str, ...]) -> str:
+    redacted = text
+    for secret in secrets_to_mask:
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
+
+
+def _sanitize_portal_error(status: int, resp_body: bytes, secrets_to_mask: tuple[str, ...]) -> str:
+    if status in {401, 403}:
+        return "authentication or authorization rejected"
+    try:
+        parsed = json.loads(resp_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return f"non-JSON error response ({len(resp_body)} bytes)"
+    if not isinstance(parsed, dict):
+        return f"unexpected JSON error payload ({len(resp_body)} bytes)"
+    summary = {
+        key: parsed[key]
+        for key in ("error", "message", "deploymentState", "errors")
+        if key in parsed
+    }
+    if not summary:
+        return f"JSON error response without known diagnostic keys ({len(resp_body)} bytes)"
+    return _redact_secrets(json.dumps(summary, ensure_ascii=True), secrets_to_mask)[:300]
 
 
 def _build_multipart_body(field_name: str, filename: str, payload: bytes) -> tuple[bytes, str]:
@@ -251,7 +290,7 @@ def _build_multipart_body(field_name: str, filename: str, payload: bytes) -> tup
                 f'Content-Disposition: form-data; name="{field_name}"; '
                 f'filename="{filename}"\r\n'
             ).encode("ascii"),
-            b"Content-Type: application/zip\r\n\r\n",
+            b"Content-Type: application/octet-stream\r\n\r\n",
             payload,
             f"\r\n--{boundary}--\r\n".encode("ascii"),
         ]
@@ -270,7 +309,7 @@ def _http_request(
     *,
     headers: dict[str, str] | None = None,
     data: bytes | None = None,
-    timeout: int = HTTP_TIMEOUT_SECONDS,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
     allow_redirects: bool = False,
 ) -> tuple[int, bytes]:
     req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
@@ -310,6 +349,7 @@ def upload_and_wait(
     api_base: str,
     username: str,
     password: str,
+    allow_pending_timeout: bool = False,
     github_output: Path | None = None,
     step_summary: Path | None = None,
 ) -> str:
@@ -320,35 +360,49 @@ def upload_and_wait(
     if poll_interval < 1:
         raise ValueError("poll_interval must be positive")
 
-    verify_staged_release(
-        release_dir,
-        checksums_sha256,
-        version,
-        bundle_zip=bundle_zip,
-        bundle_sha256=bundle_sha256,
-    )
+    manifest = verify_staged_release(release_dir, checksums_sha256, version)
+    want_bundle_sha = require_sha256(bundle_sha256, "bundle")
+    require_regular_file(bundle_zip, "Central bundle zip")
+    bundle_bytes = bundle_zip.read_bytes()
+    actual_bundle_sha = sha256_bytes(bundle_bytes)
+    if actual_bundle_sha != want_bundle_sha:
+        raise ValueError(
+            f"Central bundle zip changed: expected {want_bundle_sha}, got {actual_bundle_sha}"
+        )
+    staged_bytes = {name: (release_dir / name).read_bytes() for name in manifest}
+    _verify_bundle_zip_bytes(bundle_bytes, bundle_zip.name, version, staged_bytes)
 
-    auth = _auth_header(username, password)
+    auth, secrets_to_mask = _auth_header(username, password)
     publishing_type = "AUTOMATIC" if auto_publish else "USER_MANAGED"
     deployment_name = f"ie.klatt.pyloros:{ARTIFACT_ID}:{version}"
     query = urllib.parse.urlencode({"name": deployment_name, "publishingType": publishing_type})
     upload_url = f"{api_base.rstrip('/')}/upload?{query}"
 
-    body, content_type = _build_multipart_body("bundle", bundle_zip.name, bundle_zip.read_bytes())
-    status, resp_body = _http_request(
-        "POST",
-        upload_url,
-        headers={"Authorization": auth, "Content-Type": content_type},
-        data=body,
-        timeout=UPLOAD_TIMEOUT_SECONDS,
-    )
+    # Build the HTTP multipart body from the exact verified in-memory bundle_bytes buffer.
+    body, content_type = _build_multipart_body("bundle", bundle_zip.name, bundle_bytes)
+    try:
+        status, resp_body = _http_request(
+            "POST",
+            upload_url,
+            headers={"Authorization": auth, "Content-Type": content_type},
+            data=body,
+            timeout=UPLOAD_TIMEOUT_SECONDS,
+        )
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        raise ValueError(
+            f"Central Portal upload failed before a deploymentId was received ({type(exc).__name__}). "
+            "Check Sonatype Central Portal for any accepted deployment before re-running; "
+            "the signed files and checksums.txt are already preserved in the maven-release artifact."
+        ) from exc
     if status < 200 or status >= 300:
-        detail = resp_body.decode("utf-8", errors="replace").strip()[:500]
+        detail = _sanitize_portal_error(status, resp_body, secrets_to_mask)
         raise ValueError(f"Central Portal upload failed (HTTP {status}): {detail}")
 
     deployment_id = resp_body.decode("utf-8", errors="replace").strip().strip('"')
     if not UUID_RE.fullmatch(deployment_id):
-        raise ValueError(f"Central Portal returned unexpected deploymentId: {deployment_id!r}")
+        raise ValueError(
+            f"Central Portal returned an unexpected deploymentId format ({len(resp_body)} bytes)"
+        )
 
     print(f"Uploaded bundle to Central Portal: deploymentId={deployment_id} ({publishing_type})")
     _append_file(github_output, f"deployment-id={deployment_id}\n")
@@ -360,13 +414,19 @@ def upload_and_wait(
     status_url = f"{api_base.rstrip('/')}/status?{urllib.parse.urlencode({'id': deployment_id})}"
     deadline = time.monotonic() + wait_max_time
     last_state = "UNKNOWN"
+    reached_target = False
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        req_timeout = max(0.5, min(float(HTTP_TIMEOUT_SECONDS), remaining))
         try:
             code, payload = _http_request(
                 "POST",
                 status_url,
                 headers={"Authorization": auth},
                 data=b"",
+                timeout=req_timeout,
             )
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             print(
@@ -384,22 +444,33 @@ def upload_and_wait(
                     f"({type(exc).__name__}); retrying..."
                 )
                 parsed = None
+            if parsed is not None and not isinstance(parsed, dict):
+                print(
+                    f"Transient non-object status JSON for deployment {deployment_id} "
+                    f"({type(parsed).__name__}); retrying..."
+                )
+                parsed = None
             if parsed is not None:
                 state = str(parsed.get("deploymentState", "UNKNOWN"))
                 if state != last_state:
                     print(f"Central Portal deployment {deployment_id} state: {state}")
                     last_state = state
                 if state in FAILED_STATES:
-                    errors = parsed.get("errors")
+                    errors = _redact_secrets(
+                        json.dumps(parsed.get("errors"), ensure_ascii=True), secrets_to_mask
+                    )[:300]
                     raise ValueError(
                         f"Central Portal deployment {deployment_id} ended in state {state}: {errors}"
                     )
-                if wait_until == "validated" and state in VALIDATED_STATES:
-                    break
-                if wait_until == "published" and state == "PUBLISHED":
-                    break
+                if time.monotonic() <= deadline:
+                    if wait_until == "validated" and state in VALIDATED_STATES:
+                        reached_target = True
+                        break
+                    if wait_until == "published" and state == "PUBLISHED":
+                        reached_target = True
+                        break
         elif code in {401, 403, 404}:
-            detail = payload.decode("utf-8", errors="replace").strip()[:500]
+            detail = _sanitize_portal_error(code, payload, secrets_to_mask)
             raise ValueError(
                 f"Central Portal status check failed for deployment {deployment_id} "
                 f"(HTTP {code}): {detail}"
@@ -407,15 +478,34 @@ def upload_and_wait(
         elif code != 0:
             print(f"Transient Central Portal status response (HTTP {code}); retrying...")
 
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(float(poll_interval), remaining))
+
+    if not reached_target:
+        if allow_pending_timeout:
+            print(
+                f"::warning::Central Portal accepted deployment {deployment_id} "
+                f"(last state: {last_state}) and validation is still in progress after "
+                f"{wait_max_time}s; handing off to wait-maven-central so Re-run failed jobs "
+                "never uploads a second bundle."
+            )
+            _append_file(
+                step_summary,
+                f"\nCentral Portal validation was still `{last_state}` after {wait_max_time}s; "
+                "downstream `Wait for Maven Central publication` will verify `repo1.maven.org` "
+                "without re-uploading.\n",
+            )
+        else:
             raise ValueError(
                 f"Timed out after {wait_max_time}s waiting for Central Portal deployment "
                 f"{deployment_id} to reach {wait_until!r} (last state: {last_state}). "
                 "Do NOT run the upload job again; check Central Portal and repo1.maven.org first. "
                 "The signed files and checksums.txt are preserved in the maven-release workflow artifact."
             )
-        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
 
+    _append_file(github_output, f"deployment-state={last_state}\n")
     verify_staged_release(
         release_dir,
         checksums_sha256,
@@ -448,12 +538,19 @@ def wait_repo1(
     deadline = time.monotonic() + wait_max_time
 
     while len(verified) < len(manifest):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         pending = [pom_name] if pom_name not in verified else sorted(set(manifest) - verified)
         missing_any = False
         for name in pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            req_timeout = max(0.5, min(float(HTTP_TIMEOUT_SECONDS), remaining))
             url = f"{base_url}/{name}"
             try:
-                code, payload = _http_request("GET", url)
+                code, payload = _http_request("GET", url, timeout=req_timeout)
             except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 print(
                     f"Transient network error fetching {name} from {repo1_base} "
@@ -467,6 +564,8 @@ def wait_repo1(
             if code != 200:
                 print(f"Transient HTTP {code} fetching {name} from {repo1_base}; retrying...")
                 missing_any = True
+                break
+            if time.monotonic() > deadline:
                 break
             actual_sha = sha256_bytes(payload)
             expected_sha = manifest[name]
@@ -482,16 +581,19 @@ def wait_repo1(
             print(f"All {len(verified)} files verified on {base_url}")
             return
 
-        if time.monotonic() >= deadline:
-            remaining = sorted(set(manifest) - verified)
-            raise ValueError(
-                f"Timed out after {wait_max_time}s waiting for {len(remaining)} file(s) on "
-                f"{base_url} (missing: {remaining[:5]}). "
-                "Do NOT re-run the upload job; check Central Portal and repo1.maven.org, then "
-                "use 'Re-run failed jobs' once Maven Central finishes publishing."
-            )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         if missing_any:
-            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+            time.sleep(min(float(poll_interval), remaining))
+
+    remaining_files = sorted(set(manifest) - verified)
+    raise ValueError(
+        f"Timed out after {wait_max_time}s waiting for {len(remaining_files)} file(s) on "
+        f"{base_url} (missing: {remaining_files[:5]}). "
+        "Do NOT re-run the upload job; check Central Portal and repo1.maven.org, then "
+        "use 'Re-run failed jobs' once Maven Central finishes publishing."
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -515,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
     upload_p.add_argument("--wait-until", choices=("validated", "published"), default="validated")
     upload_p.add_argument("--wait-max-time", type=int, default=3600)
     upload_p.add_argument("--poll-interval", type=int, default=10)
+    upload_p.add_argument("--allow-pending-timeout", action="store_true")
     upload_p.add_argument("--api-base", default=CENTRAL_API_BASE)
     upload_p.add_argument("--github-output", type=Path, default=None)
     upload_p.add_argument("--step-summary", type=Path, default=None)
@@ -553,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
                 wait_until=args.wait_until,
                 wait_max_time=args.wait_max_time,
                 poll_interval=args.poll_interval,
+                allow_pending_timeout=args.allow_pending_timeout,
                 api_base=args.api_base,
                 username=os.environ.get("MAVEN_CENTRAL_USERNAME", ""),
                 password=os.environ.get("MAVEN_CENTRAL_PASSWORD", ""),

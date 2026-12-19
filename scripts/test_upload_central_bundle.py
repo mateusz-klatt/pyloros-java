@@ -122,8 +122,8 @@ class UploadCentralBundleTest(unittest.TestCase):
             checksums_sha, bundle_sha = ucb.stage_bundle(target, bundle, VERSION, out)
             expected_auth = "Bearer " + base64.b64encode(b"tok-user:tok-pass").decode("ascii")
 
-            state_script = ["PENDING", "DROP", "BADJSON", "VALIDATING", "PUBLISHING"]
-            seen: dict[str, object] = {"queries": [], "auth": [], "ua": []}
+            state_script = ["PENDING", "DROP", "BADJSON", "ARRAYJSON", "VALIDATING", "PUBLISHING"]
+            seen: dict[str, object] = {"queries": [], "auth": [], "ua": [], "upload_status": 201}
 
             class PortalHandler(BaseHTTPRequestHandler):
                 def log_message(self, format, *args):
@@ -138,6 +138,17 @@ class UploadCentralBundleTest(unittest.TestCase):
                     if parsed.path == "/upload":
                         seen["queries"].append(urllib.parse.parse_qs(parsed.query))
                         seen["uploaded_bytes"] = body
+                        if seen["upload_status"] == 500:
+                            self.send_response(500)
+                            self.end_headers()
+                            echo = f"reflected {self.headers.get('Authorization')} tok-user tok-pass"
+                            self.wfile.write(json.dumps({"error": echo}).encode("utf-8"))
+                            return
+                        if seen["upload_status"] == 401:
+                            self.send_response(401)
+                            self.end_headers()
+                            self.wfile.write(f"denied {self.headers.get('Authorization')}".encode("utf-8"))
+                            return
                         self.send_response(201)
                         self.end_headers()
                         self.wfile.write(DEPLOYMENT_ID.encode("ascii"))
@@ -150,6 +161,11 @@ class UploadCentralBundleTest(unittest.TestCase):
                             self.send_response(200)
                             self.end_headers()
                             self.wfile.write(b"{truncated")
+                            return
+                        if state == "ARRAYJSON":
+                            self.send_response(200)
+                            self.end_headers()
+                            self.wfile.write(b"[]")
                             return
                         self.send_response(200)
                         self.end_headers()
@@ -183,9 +199,35 @@ class UploadCentralBundleTest(unittest.TestCase):
             self.assertTrue(all(a == expected_auth for a in seen["auth"]))
             self.assertTrue(all(ua == ucb.USER_AGENT for ua in seen["ua"]))
             self.assertEqual(seen["queries"][0]["publishingType"], ["AUTOMATIC"])
+            self.assertIn(b"Content-Type: application/octet-stream\r\n\r\n", seen["uploaded_bytes"])
             self.assertIn(bundle.read_bytes(), seen["uploaded_bytes"])
             self.assertIn(f"deployment-id={DEPLOYMENT_ID}", gh_out.read_text(encoding="utf-8"))
             self.assertIn(DEPLOYMENT_ID, summary.read_text(encoding="utf-8"))
+
+            # Reflected credentials in Portal errors are never leaked into diagnostics
+            raw_token = base64.b64encode(b"tok-user:tok-pass").decode("ascii")
+            for err_code in (500, 401):
+                seen["upload_status"] = err_code
+                with self.assertRaises(ValueError) as ctx:
+                    ucb.upload_and_wait(
+                        bundle_zip=bundle,
+                        bundle_sha256=bundle_sha,
+                        release_dir=out,
+                        checksums_sha256=checksums_sha,
+                        version=VERSION,
+                        auto_publish=False,
+                        wait_until="validated",
+                        wait_max_time=5,
+                        poll_interval=1,
+                        api_base=stub.base_url,
+                        username="tok-user",
+                        password="tok-pass",
+                    )
+                msg = str(ctx.exception)
+                self.assertNotIn(raw_token, msg)
+                self.assertNotIn("tok-user", msg)
+                self.assertNotIn("tok-pass", msg)
+            seen["upload_status"] = 201
 
             # FAILED state fails closed immediately
             state_script[:] = ["FAILED"]
@@ -205,7 +247,7 @@ class UploadCentralBundleTest(unittest.TestCase):
                     password="tok-pass",
                 )
 
-            # Timeout advises not re-running the upload job
+            # Strict timeout advises not re-running the upload job
             state_script[:] = ["VALIDATING"]
             with self.assertRaisesRegex(ValueError, "Do NOT run the upload job again"):
                 ucb.upload_and_wait(
@@ -222,6 +264,29 @@ class UploadCentralBundleTest(unittest.TestCase):
                     username="tok-user",
                     password="tok-pass",
                 )
+
+            # With allow_pending_timeout=True, accepted pending deployment hands off cleanly
+            # to wait-maven-central so Re-run failed jobs never submits a second upload.
+            state_script[:] = ["VALIDATING"]
+            pending_out = root / "pending_out.txt"
+            pending_id = ucb.upload_and_wait(
+                bundle_zip=bundle,
+                bundle_sha256=bundle_sha,
+                release_dir=out,
+                checksums_sha256=checksums_sha,
+                version=VERSION,
+                auto_publish=True,
+                wait_until="validated",
+                wait_max_time=1,
+                poll_interval=1,
+                api_base=stub.base_url,
+                username="tok-user",
+                password="tok-pass",
+                allow_pending_timeout=True,
+                github_output=pending_out,
+            )
+            self.assertEqual(pending_id, DEPLOYMENT_ID)
+            self.assertIn("deployment-state=VALIDATING", pending_out.read_text(encoding="utf-8"))
 
     def test_wait_repo1_retries_404_verifies_digests_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -157,14 +157,20 @@ jobs:
           gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
             --quick-generate-key "Pyloros CI Ephemeral Natives Test" default default never <<<"$passphrase"
 
-          mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
-          python3 -B scripts/natives_jars.py verify target "$name"
-          bash scripts/verify_release_artifacts.sh --natives --verify-signatures
-          python3 -B scripts/upload_central_bundle.py stage \
-            --target target \
-            --bundle target/central-publishing/central-bundle.zip \
-            --version "$version" \
-            --out "$RUNNER_TEMP/maven-release-ci"
+          if [[ "$version" == *-SNAPSHOT ]]; then
+            mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
+            python3 -B scripts/natives_jars.py verify target "$name"
+            bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+          else
+            mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
+            python3 -B scripts/natives_jars.py verify target "$name"
+            bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+            python3 -B scripts/upload_central_bundle.py stage \
+              --target target \
+              --bundle target/central-publishing/central-bundle.zip \
+              --version "$version" \
+              --out "$RUNNER_TEMP/maven-release-ci"
+          fi
 
   test-windows:
     name: test (windows-2022)
