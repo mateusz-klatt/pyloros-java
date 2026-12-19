@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -50,6 +51,16 @@ record BundledNatives(Path library, String librarySha256, Path bridge, String br
      * @param resources opens a resource relative to this package, or returns null
      */
     static BundledNatives extract(Path directory, String platform, Function<String, InputStream> resources) {
+        return extract(directory, platform, resources, target -> {});
+    }
+
+    /**
+     * @param directory            checked by the caller; absolute and safe from other users
+     * @param resources            opens a resource relative to this package, or returns null
+     * @param verifyExistingTarget verifies a pre-existing versioned subdirectory before writing into it
+     */
+    static BundledNatives extract(Path directory, String platform, Function<String, InputStream> resources,
+                                  Consumer<Path> verifyExistingTarget) {
         Properties digests = new Properties();
         try (InputStream in = resources.apply(DIGESTS)) {
             if (in != null) {
@@ -68,7 +79,7 @@ record BundledNatives(Path library, String librarySha256, Path bridge, String br
         try {
             Path target = directory.resolve("pyloros-" + platform + "-"
                     + librarySha256.substring(0, 16) + "-" + bridgeSha256.substring(0, 16));
-            createDirectory(target);
+            createDirectory(target, verifyExistingTarget);
             String source = "natives/" + platform + "/";
             String library = libraryName(platform, "pyloros");
             String bridge = libraryName(platform, "pyloros_jni");
@@ -87,12 +98,13 @@ record BundledNatives(Path library, String librarySha256, Path bridge, String br
         return "lib" + name + (platform.startsWith("macos-") ? ".dylib" : ".so");
     }
 
-    private static void createDirectory(Path target) throws IOException {
+    private static void createDirectory(Path target, Consumer<Path> verifyExistingTarget) throws IOException {
         try {
             // Windows inherits the ACL of the application's directory.
             Files.createDirectory(target, permissions(target, "rwxr-xr-x"));
         } catch (FileAlreadyExistsException e) {
-            // Extracted before; load checks the directory and both files.
+            // Extracted before (or pre-created); verify it is safe before writing into it.
+            verifyExistingTarget.accept(target);
         }
     }
 
