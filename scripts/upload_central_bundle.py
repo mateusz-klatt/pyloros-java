@@ -50,6 +50,8 @@ VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 HTTP_TIMEOUT_SECONDS = 60
+UPLOAD_TIMEOUT_SECONDS = 180
+USER_AGENT = "pyloros-java-release"
 
 
 def expected_release_files(version: str) -> list[str]:
@@ -151,7 +153,13 @@ def stage_bundle(target_dir: Path, bundle_zip: Path, version: str, out_dir: Path
             if rel.endswith(ext) and rel[:-len(ext)] in expected_set:
                 base_name = rel[:-len(ext)]
                 actual_digest = hashlib.new(algo, target_bytes[base_name]).hexdigest()
-                recorded_digest = data.decode("ascii").strip().split()[0].lower()
+                try:
+                    parts = data.decode("ascii").strip().split()
+                except UnicodeDecodeError as exc:
+                    raise ValueError(f"Non-ASCII checksum file inside {bundle_zip.name}: {rel}") from exc
+                if len(parts) != 1:
+                    raise ValueError(f"Malformed checksum file inside {bundle_zip.name}: {rel}")
+                recorded_digest = parts[0].lower()
                 if recorded_digest != actual_digest:
                     raise ValueError(
                         f"Checksum mismatch inside {bundle_zip.name} for {rel}: "
@@ -264,7 +272,8 @@ def _http_request(
     timeout: int = HTTP_TIMEOUT_SECONDS,
     allow_redirects: bool = False,
 ) -> tuple[int, bytes]:
-    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     opener = (
         urllib.request.build_opener()
         if allow_redirects
@@ -330,6 +339,7 @@ def upload_and_wait(
         upload_url,
         headers={"Authorization": auth, "Content-Type": content_type},
         data=body,
+        timeout=UPLOAD_TIMEOUT_SECONDS,
     )
     if status < 200 or status >= 300:
         detail = resp_body.decode("utf-8", errors="replace").strip()[:500]
@@ -350,12 +360,20 @@ def upload_and_wait(
     deadline = time.monotonic() + wait_max_time
     last_state = "UNKNOWN"
     while True:
-        code, payload = _http_request(
-            "POST",
-            status_url,
-            headers={"Authorization": auth},
-            data=b"",
-        )
+        try:
+            code, payload = _http_request(
+                "POST",
+                status_url,
+                headers={"Authorization": auth},
+                data=b"",
+            )
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            print(
+                f"Transient network error checking Central Portal deployment {deployment_id} "
+                f"({type(exc).__name__}); retrying..."
+            )
+            code, payload = 0, b""
+
         if 200 <= code < 300:
             parsed = json.loads(payload.decode("utf-8"))
             state = str(parsed.get("deploymentState", "UNKNOWN"))
@@ -377,7 +395,7 @@ def upload_and_wait(
                 f"Central Portal status check failed for deployment {deployment_id} "
                 f"(HTTP {code}): {detail}"
             )
-        else:
+        elif code != 0:
             print(f"Transient Central Portal status response (HTTP {code}); retrying...")
 
         if time.monotonic() >= deadline:
@@ -425,7 +443,15 @@ def wait_repo1(
         missing_any = False
         for name in pending:
             url = f"{base_url}/{name}"
-            code, payload = _http_request("GET", url)
+            try:
+                code, payload = _http_request("GET", url)
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                print(
+                    f"Transient network error fetching {name} from {repo1_base} "
+                    f"({type(exc).__name__}); retrying..."
+                )
+                missing_any = True
+                break
             if code == 404:
                 missing_any = True
                 break

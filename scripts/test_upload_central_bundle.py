@@ -26,7 +26,7 @@ def _make_target_and_bundle(
     *,
     mutate_bundle_file: str | None = None,
     extra_bundle_entry: tuple[str, bytes] | None = None,
-    bad_md5: bool = False,
+    md5_override: bytes | None = None,
 ) -> tuple[Path, Path]:
     target = root / "target"
     target.mkdir(parents=True, exist_ok=True)
@@ -39,8 +39,8 @@ def _make_target_and_bundle(
             (target / name).write_bytes(data)
             zip_data = data + b"-mutated" if mutate_bundle_file == name else data
             zf.writestr(prefix + name, zip_data)
-            md5_hex = "0" * 32 if bad_md5 else hashlib.md5(data).hexdigest()
-            zf.writestr(prefix + name + ".md5", md5_hex.encode("ascii"))
+            md5_bytes = md5_override if md5_override is not None else hashlib.md5(data).hexdigest().encode("ascii")
+            zf.writestr(prefix + name + ".md5", md5_bytes)
             zf.writestr(prefix + name + ".sha1", hashlib.sha1(data).hexdigest().encode("ascii"))
         if extra_bundle_entry is not None:
             zf.writestr(extra_bundle_entry[0], extra_bundle_entry[1])
@@ -93,10 +93,18 @@ class UploadCentralBundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected extra file"):
                 ucb.stage_bundle(root / "m2" / "target", extra_bundle, VERSION, root / "out2")
 
-            # Bad inner md5 checksum is rejected
-            _, md5_bundle = _make_target_and_bundle(root / "m3", bad_md5=True)
+            # Bad, empty, or multi-token inner md5 checksum is rejected
+            _, md5_bundle = _make_target_and_bundle(root / "m3", md5_override=b"0" * 32)
             with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
                 ucb.stage_bundle(root / "m3" / "target", md5_bundle, VERSION, root / "out3")
+
+            _, empty_md5 = _make_target_and_bundle(root / "m4", md5_override=b"")
+            with self.assertRaisesRegex(ValueError, "Malformed checksum file"):
+                ucb.stage_bundle(root / "m4" / "target", empty_md5, VERSION, root / "out4")
+
+            _, extra_tok_md5 = _make_target_and_bundle(root / "m5", md5_override=b"abcd  extra")
+            with self.assertRaisesRegex(ValueError, "Malformed checksum file"):
+                ucb.stage_bundle(root / "m5" / "target", extra_tok_md5, VERSION, root / "out5")
 
             # Mutated release file detected by post-check
             jar = out / f"pyloros-{VERSION}.jar"
@@ -114,8 +122,8 @@ class UploadCentralBundleTest(unittest.TestCase):
             checksums_sha, bundle_sha = ucb.stage_bundle(target, bundle, VERSION, out)
             expected_auth = "Bearer " + base64.b64encode(b"tok-user:tok-pass").decode("ascii")
 
-            state_script = ["PENDING", "VALIDATING", "PUBLISHING"]
-            seen: dict[str, object] = {"queries": [], "auth": []}
+            state_script = ["PENDING", "DROP", "VALIDATING", "PUBLISHING"]
+            seen: dict[str, object] = {"queries": [], "auth": [], "ua": []}
 
             class PortalHandler(BaseHTTPRequestHandler):
                 def log_message(self, format, *args):
@@ -125,6 +133,7 @@ class UploadCentralBundleTest(unittest.TestCase):
                     length = int(self.headers.get("Content-Length", "0"))
                     body = self.rfile.read(length) if length else b""
                     seen["auth"].append(self.headers.get("Authorization"))
+                    seen["ua"].append(self.headers.get("User-Agent"))
                     parsed = urllib.parse.urlparse(self.path)
                     if parsed.path == "/upload":
                         seen["queries"].append(urllib.parse.parse_qs(parsed.query))
@@ -134,6 +143,9 @@ class UploadCentralBundleTest(unittest.TestCase):
                         self.wfile.write(DEPLOYMENT_ID.encode("ascii"))
                     elif parsed.path == "/status":
                         state = state_script.pop(0) if len(state_script) > 1 else state_script[0]
+                        if state == "DROP":
+                            self.connection.close()
+                            return
                         self.send_response(200)
                         self.end_headers()
                         self.wfile.write(json.dumps({"deploymentState": state}).encode("utf-8"))
@@ -164,6 +176,7 @@ class UploadCentralBundleTest(unittest.TestCase):
             )
             self.assertEqual(dep_id, DEPLOYMENT_ID)
             self.assertTrue(all(a == expected_auth for a in seen["auth"]))
+            self.assertTrue(all(ua == ucb.USER_AGENT for ua in seen["ua"]))
             self.assertEqual(seen["queries"][0]["publishingType"], ["AUTOMATIC"])
             self.assertIn(bundle.read_bytes(), seen["uploaded_bytes"])
             self.assertIn(f"deployment-id={DEPLOYMENT_ID}", gh_out.read_text(encoding="utf-8"))
@@ -212,18 +225,23 @@ class UploadCentralBundleTest(unittest.TestCase):
             out = root / "maven-release"
             checksums_sha, _ = ucb.stage_bundle(target, bundle, VERSION, out)
             prefix = f"/{ucb.GROUP_PATH}/{ucb.ARTIFACT_ID}/{VERSION}/"
-            state = {"pom_misses": 1, "corrupt_jar": False}
+            state = {"pom_drops": 1, "pom_misses": 1, "corrupt_jar": False, "ua": []}
 
             class Repo1Handler(BaseHTTPRequestHandler):
                 def log_message(self, format, *args):
                     pass
 
                 def do_GET(self):
+                    state["ua"].append(self.headers.get("User-Agent"))
                     if not self.path.startswith(prefix):
                         self.send_response(404)
                         self.end_headers()
                         return
                     name = self.path[len(prefix):]
+                    if name.endswith(".pom") and state["pom_drops"] > 0:
+                        state["pom_drops"] -= 1
+                        self.connection.close()
+                        return
                     if name.endswith(".pom") and state["pom_misses"] > 0:
                         state["pom_misses"] -= 1
                         self.send_response(404)
@@ -252,7 +270,9 @@ class UploadCentralBundleTest(unittest.TestCase):
                 wait_max_time=10,
                 poll_interval=1,
             )
+            self.assertEqual(state["pom_drops"], 0)
             self.assertEqual(state["pom_misses"], 0)
+            self.assertTrue(all(ua == ucb.USER_AGENT for ua in state["ua"]))
 
             state["corrupt_jar"] = True
             with self.assertRaisesRegex(ValueError, "digest mismatch on repo1"):
