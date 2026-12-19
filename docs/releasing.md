@@ -206,13 +206,33 @@ builds the selected revision again and signs it with the release GPG key.
      desired).
 
 4. **Publish the GitHub release**
+   - `Require physical token approval` builds and GPG-signs the Maven bundle once
+     (`-Dpyloros.central.skipUpload=true`), verifies that `central-bundle.zip`
+     matches the signed files byte for byte, uploads the `maven-release-<version>-<run_id>`
+     workflow artifact (with `checksums.txt`) **before** contacting Sonatype Central
+     Portal, uploads that exact bundle, waits up to `waitMaxTime` (`3600` seconds)
+     for Central Portal validation, and verifies after upload that the files did not
+     change.
+   - When `auto_publish=true`, a separate `Wait for Maven Central publication` job
+     (with no release credentials and no upload) waits up to `3600` seconds for
+     `https://repo1.maven.org/maven2/ie/klatt/pyloros/pyloros/<version>/` to serve
+     every file with the exact SHA-256 from `checksums.txt`.
    - The last job leaves a draft release `v<version>` with the same files as on
      Maven Central, their signatures and `checksums.txt`.
    - Wait until Maven Central shows the version. Check that the tag does not exist
      (`git ls-remote origin 'refs/tags/v<version>'`): GitHub would use an existing tag
      and ignore the release commit. Then review the draft and publish it. GitHub
      creates the tag at that moment. Check that it points to the release commit.
-   - If only **Attest the released files** or **Create the draft GitHub release**
-     fails, use **Re-run failed jobs**. Delete an incomplete draft first.
-   - Do not repeat **Require physical token approval** after its upload to Maven
-     Central succeeded: it would upload the version again.
+   - **If waiting for Maven Central times out or fails:**
+     - **Do not run `Require physical token approval` again**: repeating that job
+       would upload the same version a second time.
+     - Check the `deploymentId` printed in the job summary on
+       [Sonatype Central Portal](https://central.sonatype.com) and check
+       `https://repo1.maven.org/maven2/ie/klatt/pyloros/pyloros/<version>/` first.
+     - The exact signed files and `checksums.txt` are already preserved in the
+       `maven-release-<version>-<run_id>` workflow artifact for 30 days.
+     - If `Wait for Maven Central publication`, **Attest the released files**, or
+       **Create the draft GitHub release** timed out or failed while Central Portal
+       succeeded, use **Re-run failed jobs** once Maven Central finishes publishing
+       (delete any incomplete draft release first). That re-runs only the failed
+       downstream jobs without another upload or token prompt.

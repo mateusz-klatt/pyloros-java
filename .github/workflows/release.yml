@@ -240,17 +240,19 @@ jobs:
           gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
             --quick-generate-key "Pyloros Release Dry-Run Key" default default never <<<"$passphrase"
 
-          mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
+          mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
           bash scripts/verify_release_artifacts.sh --natives --verify-signatures
           python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
 
           stage_dir="$RUNNER_TEMP/maven-dryrun-bundle"
-          mkdir -p "$stage_dir"
-          cp "target/pyloros-$PROJECT_VERSION".pom* "target/pyloros-$PROJECT_VERSION"*.jar* "$stage_dir/"
-          (cd "$stage_dir" && sha256sum * > checksums.txt)
+          python3 -B scripts/upload_central_bundle.py stage \
+            --target target \
+            --bundle target/central-publishing/central-bundle.zip \
+            --version "$PROJECT_VERSION" \
+            --out "$stage_dir"
           {
             echo '## Signed Maven bundle'
-            echo "Ephemeral GPG signatures verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
+            echo "Ephemeral GPG signatures and Central bundle zip verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
             echo
             echo '| File | SHA-256 |'
             echo '|---|---|'
@@ -636,12 +638,14 @@ jobs:
       && needs.sign-macos.result == 'success' && needs.verify-macos.result == 'success'
       && needs.sign-windows.result == 'success' && needs.verify-windows.result == 'success')) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     environment: ${{ inputs.reader_only && 'hardware-test' || 'maven-central' }}
     permissions:
       contents: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      checksums-sha256: ${{ steps.central.outputs.checksums-sha256 }}
+      checksums-sha256: ${{ steps.stage.outputs.checksums-sha256 }}
+      deployment-id: ${{ steps.central.outputs.deployment-id }}
     steps:
       - name: Fail closed on SNAPSHOT version or missing release secrets
         if: ${{ !inputs.reader_only }}
@@ -753,70 +757,46 @@ jobs:
           echo "## Pyloros · Physical $TOKEN_PROFILE approval verified over mTLS" >> "$GITHUB_STEP_SUMMARY"
           echo "Commit \`$GITHUB_SHA\` · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build, test, sign, verify signatures locally, and deploy to Central Portal
-        id: central
+      - name: Build, sign, verify, and stage the Maven bundle before upload
+        id: stage
         if: ${{ success() && !inputs.reader_only && steps.approval.outcome == 'success' }}
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
-          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-          AUTO_PUBLISH: ${{ inputs.auto_publish }}
         run: |
           set -euo pipefail
           gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-release.XXXXXX")"
-          settings_file="$(mktemp "${RUNNER_TEMP}/pyloros-m2-settings.XXXXXX.xml")"
           chmod 700 "$gpg_home"
-          chmod 600 "$settings_file"
-          cleanup_secrets() {
+          cleanup_gpg() {
             GNUPGHOME="$gpg_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
-            rm -rf "$gpg_home" "$settings_file"
+            rm -rf "$gpg_home"
           }
-          trap cleanup_secrets EXIT
+          trap cleanup_gpg EXIT
 
           export GNUPGHOME="$gpg_home"
           printf '%s\n' "$MAVEN_GPG_PRIVATE_KEY" | gpg --batch --no-tty --import >/dev/null
 
-          cat > "$settings_file" <<'EOF'
-          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
-                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
-            <servers>
-              <server>
-                <id>central</id>
-                <username>${env.MAVEN_CENTRAL_USERNAME}</username>
-                <password>${env.MAVEN_CENTRAL_PASSWORD}</password>
-              </server>
-            </servers>
-          </settings>
-          EOF
-
-          mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
-          bash scripts/verify_release_artifacts.sh --natives --verify-signatures
-          python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
-
-          wait_until="validated"
-          if [[ "$AUTO_PUBLISH" == "true" ]]; then
-            wait_until="published"
-          fi
-          mvn -B -ntp -s "$settings_file" -P release,natives deploy \
+          mvn -B -ntp -P release,natives deploy \
             -DskipTests -DskipITs \
-            -Dpyloros.central.autoPublish="$AUTO_PUBLISH" \
-            -Dpyloros.central.waitUntil="$wait_until"
-
+            -Dpyloros.central.skipUpload=true
           bash scripts/verify_release_artifacts.sh --natives --verify-signatures
           python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
-          release="$RUNNER_TEMP/maven-release"
-          mkdir "$release"
-          cp "target/pyloros-$PROJECT_VERSION".pom{,.asc} "target/pyloros-$PROJECT_VERSION"*.jar{,.asc} "$release/"
-          (cd "$release" && sha256sum pyloros-* > checksums.txt)
-          cat "$release/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
-          echo "checksums-sha256=$(sha256sum "$release/checksums.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
+          release="$RUNNER_TEMP/maven-release"
+          python3 -B scripts/upload_central_bundle.py stage \
+            --target target \
+            --bundle target/central-publishing/central-bundle.zip \
+            --version "$PROJECT_VERSION" \
+            --out "$release" \
+            --github-output "$GITHUB_OUTPUT"
+          cat "$release/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded before Central Portal deploy so signed files and checksums.txt are
+      # preserved even if Central Portal validation or publishing times out.
       - name: Upload the released files
         id: upload
-        if: ${{ !inputs.reader_only }}
+        if: ${{ success() && !inputs.reader_only && steps.stage.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maven-release-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
@@ -825,11 +805,73 @@ jobs:
           overwrite: true
           retention-days: 30
 
+      - name: Upload the verified bundle to Central Portal and wait for validation
+        id: central
+        if: ${{ success() && !inputs.reader_only && steps.upload.outcome == 'success' }}
+        env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          AUTO_PUBLISH: ${{ inputs.auto_publish }}
+          BUNDLE_SHA256: ${{ steps.stage.outputs.bundle-sha256 }}
+          CHECKSUMS_SHA256: ${{ steps.stage.outputs.checksums-sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/upload_central_bundle.py upload \
+            --bundle target/central-publishing/central-bundle.zip \
+            --bundle-sha256 "$BUNDLE_SHA256" \
+            --release-dir "$RUNNER_TEMP/maven-release" \
+            --checksums-sha256 "$CHECKSUMS_SHA256" \
+            --version "$PROJECT_VERSION" \
+            --auto-publish "$AUTO_PUBLISH" \
+            --wait-until validated \
+            --wait-max-time 3600 \
+            --poll-interval 10 \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
+  # Repeatable without another upload to Maven Central when auto_publish=true is slow.
+  wait-maven-central:
+    name: Wait for Maven Central publication
+    needs: [build-and-verify, publish-maven-central]
+    if: ${{ !inputs.dry_run && !inputs.reader_only && inputs.auto_publish }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish-maven-central.outputs.artifact-id }}
+          path: ${{ runner.temp }}/maven-release
+
+      - name: Wait until repo1.maven.org serves the exact uploaded files
+        env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          CHECKSUMS_SHA256: ${{ needs.publish-maven-central.outputs.checksums-sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/upload_central_bundle.py wait-repo1 \
+            --release-dir "$RUNNER_TEMP/maven-release" \
+            --checksums-sha256 "$CHECKSUMS_SHA256" \
+            --version "$PROJECT_VERSION" \
+            --wait-max-time 3600 \
+            --poll-interval 30
+
   # These jobs can be repeated without another upload to Maven Central.
   attest:
     name: Attest the released files
-    needs: publish-maven-central
-    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    needs: [publish-maven-central, wait-maven-central]
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run && !inputs.reader_only
+      && needs.publish-maven-central.result == 'success'
+      && (needs.wait-maven-central.result == 'success'
+          || (!inputs.auto_publish && needs.wait-maven-central.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
