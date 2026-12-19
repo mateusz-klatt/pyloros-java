@@ -653,14 +653,16 @@ jobs:
     environment: ${{ inputs.reader_only && 'hardware-test' || 'maven-central' }}
     permissions:
       contents: read
+      actions: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       checksums-sha256: ${{ steps.stage.outputs.checksums-sha256 }}
       deployment-id: ${{ steps.central.outputs.deployment-id }}
     steps:
-      - name: Fail closed on SNAPSHOT version or missing release secrets
+      - name: Fail closed on prior staged artifact, SNAPSHOT version, or missing release secrets
         if: ${{ !inputs.reader_only }}
         env:
+          GH_TOKEN: ${{ github.token }}
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
           HAS_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME != '' }}
           HAS_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD != '' }}
@@ -674,6 +676,13 @@ jobs:
           fi
           if [[ "$HAS_USER" != true || "$HAS_PASS" != true || "$HAS_KEY" != true || "$HAS_PHRASE" != true ]]; then
             echo "::error::Missing required maven-central environment secrets (MAVEN_CENTRAL_USERNAME, MAVEN_CENTRAL_PASSWORD, MAVEN_GPG_PRIVATE_KEY, MAVEN_GPG_PASSPHRASE)"
+            exit 1
+          fi
+          artifact_name="maven-release-${PROJECT_VERSION}-${GITHUB_RUN_ID}"
+          existing="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[].name')"
+          if grep -Fxq "$artifact_name" <<<"$existing"; then
+            echo "::error::Artifact ${artifact_name} already exists on run ${GITHUB_RUN_ID}; a prior submission attempt may already have reached Sonatype Central Portal. Reconcile in Central Portal before starting a fresh release run."
             exit 1
           fi
 
@@ -813,7 +822,7 @@ jobs:
           name: maven-release-${{ needs.build-and-verify.outputs.project_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/maven-release
           if-no-files-found: error
-          overwrite: true
+          overwrite: false
           retention-days: 30
 
       - name: Submit the verified bundle to Central Portal

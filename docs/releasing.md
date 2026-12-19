@@ -195,36 +195,42 @@ builds the selected revision again and signs it with the release GPG key.
      version that already has a tag, a release or a draft.
 
 3. **Dispatch live Central Portal upload**
+   - Choose `auto_publish=false` (recommended default so the validated bundle can
+     be inspected in Central Portal before clicking **Publish**) or
+     `auto_publish=true` before dispatching. Never dispatch a second upload while
+     a deployment already exists in Central Portal.
    - Dispatch **Release Maven Central** with `ref=<exact release commit SHA>`,
-     `dry_run=false`, `reader_only=false` and `auto_publish=false` (recommended default so the
-     validated bundle can be inspected in Central Portal before final release).
+     `dry_run=false`, `reader_only=false`, and the chosen `auto_publish` setting.
    - Live runs accept only the current tip of `master`.
    - Check the run name before approving the `maven-central` environment. It says
      `AUTO-PUBLISH` when the run will publish without a manual step in Central Portal.
-   - Inspect the validated deployment in Sonatype Central Portal and click
-     **Publish** (or re-run with `auto_publish=true` if automated release is
-     desired).
+   - When `auto_publish=false`, inspect the deployment by `deploymentId` in
+     Sonatype Central Portal and click **Publish** once validation succeeds.
 
 4. **Publish the GitHub release**
    - `Require physical token approval` builds and GPG-signs the Maven bundle once
      (`-Dpyloros.central.skipUpload=true`), verifies that `central-bundle.zip`
      matches the signed files byte for byte, uploads the `maven-release-<version>-<run_id>`
-     workflow artifact (with `checksums.txt`) **before** contacting Sonatype Central
-     Portal, submits that exact verified in-memory bundle once (`--wait-until none`),
-     and records `deploymentId` in the job outputs and summary. Because validation and
-     publication waiting happen in the separate downstream job, **Re-run failed jobs**
-     never repeats token approval, GPG signing, or upload after Central Portal accepts
-     a deployment.
+     workflow artifact (`overwrite: false`, with `checksums.txt`) **before** contacting
+     Sonatype Central Portal, submits that exact verified in-memory bundle once
+     (`--wait-until none`), and records `deploymentId` in the job outputs and summary.
+     If a prior attempt on the same run already staged `maven-release-<version>-<run_id>`,
+     rerunning `Require physical token approval` fails closed before hardware approval,
+     GPG signing, or submission so a submission timeout can never clobber the artifact
+     or send a duplicate upload without Portal reconciliation. Because public publication
+     verification happens in the separate downstream job, **Re-run failed jobs** after
+     confirmed Portal acceptance never repeats token approval, GPG signing, or upload.
    - In both `auto_publish=true` and `auto_publish=false` modes, the separate
      `Wait for Maven Central publication` job (with no release credentials and no upload)
      verifies the preserved `maven-release` artifact against `checksums-sha256` and waits
      up to `3600` seconds for
      `https://repo1.maven.org/maven2/ie/klatt/pyloros/pyloros/<version>/` to serve
      every file with the exact SHA-256 from `checksums.txt` before **Attest the released
-     files** and **Create the draft GitHub release** can run. When `auto_publish=false`,
-     inspect the deployment by `deploymentId` in Central Portal and click **Publish**;
-     if `Wait for Maven Central publication` times out before publication completes, use
-     **Re-run failed jobs** after clicking **Publish**.
+     files** and **Create the draft GitHub release** can run. Check Portal validation
+     status directly in [Sonatype Central Portal](https://central.sonatype.com/publishing/deployments)
+     using the printed `deploymentId`; when `auto_publish=false`, click **Publish**
+     after validation succeeds. If `Wait for Maven Central publication` times out before
+     publication completes, use **Re-run failed jobs** once Maven Central finishes syncing.
    - The last job leaves a draft release `v<version>` with the same files as on
      Maven Central, their signatures and `checksums.txt`.
    - Wait until Maven Central shows the version. Check that the tag does not exist
