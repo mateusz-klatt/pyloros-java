@@ -384,11 +384,16 @@ def _http_request(
     return result[0]
 
 
-def _append_file(path: Path | None, text: str) -> None:
+def _append_file(path: Path | None, text: str, *, best_effort: bool = False) -> None:
     if path is None:
         return
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(text)
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError as exc:
+        if not best_effort:
+            raise
+        print(f"::warning::Failed writing {path.name} ({type(exc).__name__}); continuing.")
 
 
 def upload_and_wait(
@@ -436,6 +441,7 @@ def upload_and_wait(
 
     # Build the HTTP multipart body from the exact verified in-memory bundle_bytes buffer.
     body, content_type = _build_multipart_body("bundle", bundle_zip.name, bundle_bytes)
+    upload_deadline = time.monotonic() + UPLOAD_TIMEOUT_SECONDS
     try:
         status, resp_body = _http_request(
             "POST",
@@ -443,6 +449,7 @@ def upload_and_wait(
             headers={"Authorization": auth, "Content-Type": content_type},
             data=body,
             timeout=UPLOAD_TIMEOUT_SECONDS,
+            deadline=upload_deadline,
         )
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
         raise ValueError(
@@ -464,14 +471,16 @@ def upload_and_wait(
         )
 
     print(f"Uploaded bundle to Central Portal: deploymentId={deployment_id} ({publishing_type})")
-    _append_file(github_output, f"deployment-id={deployment_id}\n")
+    _append_file(github_output, f"deployment-id={deployment_id}\n", best_effort=True)
     _append_file(
         step_summary,
-        f"\nCentral Portal deployment `{deployment_id}` (`{publishing_type}`).\n",
+        f"\nCentral Portal deployment `{deployment_id}` (`{publishing_type}`) — inspect at "
+        "https://central.sonatype.com/publishing/deployments.\n",
+        best_effort=True,
     )
 
     if wait_until == "none":
-        _append_file(github_output, "deployment-state=SUBMITTED\n")
+        _append_file(github_output, "deployment-state=SUBMITTED\n", best_effort=True)
         return deployment_id
 
     status_url = f"{api_base.rstrip('/')}/status?{urllib.parse.urlencode({'id': deployment_id})}"
@@ -591,7 +600,7 @@ def upload_and_wait(
                 "The signed files and checksums.txt are preserved in the maven-release workflow artifact."
             )
 
-    _append_file(github_output, f"deployment-state={last_state}\n")
+    _append_file(github_output, f"deployment-state={last_state}\n", best_effort=True)
     verify_staged_release(
         release_dir,
         checksums_sha256,

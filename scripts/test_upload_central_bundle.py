@@ -356,6 +356,26 @@ class UploadCentralBundleTest(unittest.TestCase):
             self.assertEqual(len(seen["auth"]), status_calls_before + 1)
             self.assertIn("deployment-state=SUBMITTED", submit_out.read_text(encoding="utf-8"))
 
+            # A failed summary write after 201 must not fail submission (avoiding duplicate upload on rerun).
+            unwritable_summary = root / "summary_dir"
+            unwritable_summary.mkdir()
+            submit_id2 = ucb.upload_and_wait(
+                bundle_zip=bundle,
+                bundle_sha256=bundle_sha,
+                release_dir=out,
+                checksums_sha256=checksums_sha,
+                version=VERSION,
+                auto_publish=False,
+                wait_until="none",
+                wait_max_time=5,
+                poll_interval=1,
+                api_base=stub.base_url,
+                username="tok-user",
+                password="tok-pass",
+                step_summary=unwritable_summary,
+            )
+            self.assertEqual(submit_id2, DEPLOYMENT_ID)
+
     def test_polling_enforces_single_wall_clock_deadline_on_slow_trickling_response(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
