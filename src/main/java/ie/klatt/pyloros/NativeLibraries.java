@@ -9,16 +9,26 @@ import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Loads libpyloros and the JNI bridge from one protected directory, after
@@ -52,6 +62,55 @@ public final class NativeLibraries {
     static final int WIN_ERR_ABI = -11;
 
     private static final String EXTENDED_OPEN_OPTION_CLASS = "com.sun.nio.file.ExtendedOpenOption";
+
+    private static final Set<AclEntryPermission> FORBIDDEN_WINDOWS_BUNDLE_DIR_PERMISSIONS = EnumSet.of(
+            AclEntryPermission.WRITE_DATA,
+            AclEntryPermission.APPEND_DATA,
+            AclEntryPermission.DELETE_CHILD,
+            AclEntryPermission.DELETE,
+            AclEntryPermission.WRITE_ACL,
+            AclEntryPermission.WRITE_OWNER);
+
+    private static final Set<AclEntryPermission> FORBIDDEN_WINDOWS_PARENT_DIR_PERMISSIONS = EnumSet.of(
+            AclEntryPermission.DELETE_CHILD,
+            AclEntryPermission.DELETE,
+            AclEntryPermission.WRITE_ACL,
+            AclEntryPermission.WRITE_OWNER);
+
+    // Broad well-known Windows groups whose localized English names are refused early from Java.
+    // OpenJDK formats empty-domain SIDs such as S-1-1-0 as "\Everyone", so isBroadWindowsPrincipal
+    // strips an optional leading backslash before lookup. Never use an English allowlist here
+    // (localized Windows uses e.g. BUILTIN\Administratorzy); the native bridge remains authoritative
+    // via Win32 SIDs on every Windows language version.
+    private static final Set<String> BROAD_WINDOWS_PRINCIPALS = Set.of(
+            "everyone",
+            "builtin\\users",
+            "builtin\\guests",
+            "nt authority\\authenticated users",
+            "nt authority\\interactive",
+            "nt authority\\network",
+            "nt authority\\anonymous logon",
+            "application package authority\\all application packages",
+            "application package authority\\all restricted application packages");
+
+    static final WindowsDirOps DEFAULT_WINDOWS_DIR_OPS = new WindowsDirOps() {
+        @Override
+        public Path toRealPath(Path path) throws IOException {
+            return path.toRealPath();
+        }
+
+        @Override
+        public boolean isRealDirectory(Path path) throws IOException {
+            return isRealDirectoryAttributes(
+                    Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS));
+        }
+
+        @Override
+        public WindowsDirectoryAcl readWindowsDirectoryAcl(Path path) throws IOException {
+            return NativeLibraries.readWindowsDirectoryAcl(
+                    Files.getFileAttributeView(path, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS));
+        }
+    };
 
     static final Ops DEFAULT_OPS = new Ops() {
         @Override
@@ -107,8 +166,15 @@ public final class NativeLibraries {
      *
      * <p>The files go to a subdirectory of {@code directory} and stay there for the next start.
      * The rules of {@link #load} apply to the directory, so a shared temporary directory is refused.
-     * On Windows, owners and permissions are checked only after the files are written and the bridge
-     * is loaded: choose a directory inside the user profile, never {@code ProgramData} or a shared one.
+     * On Windows, Java checks before writing that {@code directory} and its ancestors are real
+     * non-reparse directories with readable, non-empty DACLs that do not grant write, delete, or
+     * ACL-change permissions to broad groups (such as {@code Everyone}, {@code BUILTIN\Users}, or
+     * {@code NT AUTHORITY\Authenticated Users}), and checks the extraction subdirectory the same
+     * way before writing any file into it. Because {@code AclFileAttributeView} exposes localized
+     * account names rather than raw SIDs, maps a NULL DACL to an empty list, and omits unsupported
+     * or conditional ACE types, the native bridge still performs the authoritative Win32 SID, raw
+     * DACL, local-disk, and parent-chain checks before loading {@code pyloros.dll}. Choose a
+     * directory inside the user profile, never {@code ProgramData} or a shared directory.
      *
      * <p>The digests come from the main JAR. They detect changed files on disk, not a replaced JAR.
      *
@@ -118,18 +184,27 @@ public final class NativeLibraries {
      * @throws SecurityException             if the directory, a digest or an extracted file is refused
      */
     public static void loadBundled(Path directory) {
-        checkBundleDirectory(directory, DEFAULT_OPS.isWindows());
-        BundledNatives files = BundledNatives.extract(directory,
+        BundledNatives files = extractBundled(
+                directory,
                 BundledNatives.platform(System.getProperty("os.name", ""), System.getProperty("os.arch", "")),
-                NativeLibraries.class::getResourceAsStream);
+                NativeLibraries.class::getResourceAsStream,
+                DEFAULT_OPS.isWindows(),
+                DEFAULT_WINDOWS_DIR_OPS);
         load(files.library(), files.librarySha256(), files.bridge(), files.bridgeSha256());
     }
 
-    static void checkBundleDirectory(Path directory, boolean windows) {
+    static BundledNatives extractBundled(Path directory, String platform,
+                                         Function<String, InputStream> resources,
+                                         boolean windows, WindowsDirOps winDirOps) {
+        checkBundleDirectory(directory, windows, winDirOps);
+        return BundledNatives.extract(directory, platform, resources,
+                target -> checkExistingBundleTarget(target, windows, winDirOps));
+    }
+
+    static void checkBundleDirectory(Path directory, boolean windows, WindowsDirOps winDirOps) {
         Objects.requireNonNull(directory, "directory");
         if (windows) {
-            // The bridge checks owners and DACLs before it loads pyloros.dll.
-            validateWindowsInputPath(directory);
+            checkDirectoryWindows(directory, winDirOps);
             return;
         }
         if (!directory.isAbsolute() || !directory.normalize().equals(directory)) {
@@ -138,8 +213,151 @@ public final class NativeLibraries {
         checkDirectoryPosix(directory);
     }
 
+    static void checkExistingBundleTarget(Path target, boolean windows, WindowsDirOps winDirOps) {
+        if (windows) {
+            checkDirectoryWindows(target, winDirOps);
+        } else {
+            checkDirectoryPosix(target);
+        }
+    }
+
+    static boolean isRealDirectoryAttributes(BasicFileAttributes attrs) {
+        return attrs.isDirectory() && !attrs.isSymbolicLink() && !attrs.isOther();
+    }
+
+    static WindowsDirectoryAcl readWindowsDirectoryAcl(AclFileAttributeView view) throws IOException {
+        if (view == null) {
+            return null;
+        }
+        return new WindowsDirectoryAcl(view.getOwner(), view.getAcl());
+    }
+
+    static void checkDirectoryWindows(Path directory, WindowsDirOps ops) {
+        validateWindowsInputPath(directory);
+        Path resolved;
+        try {
+            resolved = ops.toRealPath(directory);
+        } catch (IOException e) {
+            throw new SecurityException("Windows library directory cannot be resolved", e);
+        }
+        String rawResolved = resolved.toString();
+        rejectWindowsUncOrDevicePath(rawResolved);
+        if (!isWindowsDriveAbsolutePath(rawResolved)) {
+            throw new SecurityException("resolved Windows library directory must be drive-absolute");
+        }
+        String expectedNorm = directory.toString().replace('/', '\\');
+        String resolvedNorm = rawResolved.replace('/', '\\');
+        if (!resolvedNorm.equalsIgnoreCase(expectedNorm)) {
+            throw new SecurityException(
+                    "Windows library directory must not use symlinks, junctions, or short names");
+        }
+        checkWindowsDirectoryChain(expectedNorm, ops);
+        if (!resolvedNorm.equals(expectedNorm)) {
+            checkWindowsDirectoryChain(resolvedNorm, ops);
+        }
+    }
+
+    private static void checkWindowsDirectoryChain(String normalizedDir, WindowsDirOps ops) {
+        String current = normalizedDir;
+        boolean immediate = true;
+        while (current != null) {
+            checkWindowsDirectoryNode(Path.of(current), immediate, ops);
+            current = windowsParent(current);
+            immediate = false;
+        }
+    }
+
+    private static void checkWindowsDirectoryNode(Path dir, boolean immediate, WindowsDirOps ops) {
+        try {
+            if (!ops.isRealDirectory(dir)) {
+                throw new SecurityException("Windows library directory or ancestor is not a real directory");
+            }
+            checkWindowsDirectoryAcl(ops.readWindowsDirectoryAcl(dir), immediate);
+        } catch (IOException e) {
+            throw new SecurityException("Windows library directory permissions are not readable", e);
+        }
+    }
+
+    static void checkWindowsDirectoryAcl(WindowsDirectoryAcl acl, boolean immediate) {
+        if (acl == null || acl.owner() == null) {
+            throw new SecurityException("Windows library directory ACL or owner is unavailable");
+        }
+        if (isBroadWindowsPrincipal(acl.owner())) {
+            throw new SecurityException("Windows library directory has an untrusted owner");
+        }
+        List<AclEntry> entries = acl.entries();
+        if (entries == null || entries.isEmpty()) {
+            throw new SecurityException("Windows library directory has an empty or NULL DACL");
+        }
+        Set<AclEntryPermission> forbidden = immediate
+                ? FORBIDDEN_WINDOWS_BUNDLE_DIR_PERMISSIONS
+                : FORBIDDEN_WINDOWS_PARENT_DIR_PERMISSIONS;
+        for (AclEntry entry : entries) {
+            checkWindowsAclEntry(entry, immediate, forbidden);
+        }
+    }
+
+    private static void checkWindowsAclEntry(AclEntry entry, boolean immediate,
+                                             Set<AclEntryPermission> forbidden) {
+        if (entry == null) {
+            throw new SecurityException("Windows library directory has an invalid ACL entry");
+        }
+        AclEntryType type = entry.type();
+        if (type == AclEntryType.DENY) {
+            return;
+        }
+        if (type != AclEntryType.ALLOW) {
+            throw new SecurityException("Windows library directory has an unsupported ACL entry type");
+        }
+        if (isNonApplyingInheritOnly(entry.flags(), immediate)) {
+            return;
+        }
+        if (isBroadWindowsPrincipal(entry.principal())
+                && !Collections.disjoint(entry.permissions(), forbidden)) {
+            throw new SecurityException(
+                    "Windows library directory or ancestor grants write, delete, or ACL permissions to a broad group");
+        }
+    }
+
+    private static boolean isNonApplyingInheritOnly(Set<AclEntryFlag> flags, boolean immediate) {
+        if (!flags.contains(AclEntryFlag.INHERIT_ONLY)) {
+            return false;
+        }
+        if (!immediate) {
+            return true;
+        }
+        return !flags.contains(AclEntryFlag.FILE_INHERIT)
+                && !flags.contains(AclEntryFlag.DIRECTORY_INHERIT);
+    }
+
+    static boolean isBroadWindowsPrincipal(UserPrincipal principal) {
+        if (principal == null) {
+            return true;
+        }
+        String name = principal.getName();
+        if (name == null || name.isBlank()) {
+            return true;
+        }
+        String normalized = name.trim().toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("\\")) {
+            normalized = normalized.substring(1);
+        }
+        return BROAD_WINDOWS_PRINCIPALS.contains(normalized);
+    }
+
     static void requireLoaded() {
         DEFAULT.requireLoaded();
+    }
+
+    record WindowsDirectoryAcl(UserPrincipal owner, List<AclEntry> entries) {}
+
+    /** Package-private directory inspection seam so Windows pre-write checks are unit-tested on any host. */
+    interface WindowsDirOps {
+        Path toRealPath(Path path) throws IOException;
+
+        boolean isRealDirectory(Path path) throws IOException;
+
+        WindowsDirectoryAcl readWindowsDirectoryAcl(Path path) throws IOException;
     }
 
     /** Package-private OS abstraction so Windows orchestration can be unit-tested on any host. */

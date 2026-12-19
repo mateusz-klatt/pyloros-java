@@ -1,7 +1,6 @@
 package ie.klatt.pyloros;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,6 +16,8 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -27,10 +28,12 @@ import java.util.UUID;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -161,17 +164,110 @@ class BundledNativesTest {
         assertThrows(IllegalArgumentException.class, () -> NativeLibraries.loadBundled(relative));
         Path dotted = scratch.resolve("..").resolve(scratch.getFileName());
         assertThrows(IllegalArgumentException.class, () -> NativeLibraries.loadBundled(dotted));
-        assertThrows(IllegalArgumentException.class, () -> NativeLibraries.checkBundleDirectory(relative, true));
-        assertDoesNotThrow(() -> NativeLibraries.checkBundleDirectory(Path.of("C:\\pyloros"), true));
+        assertThrows(IllegalArgumentException.class,
+                () -> NativeLibraries.checkBundleDirectory(relative, true, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS));
+        assertThrows(SecurityException.class,
+                () -> NativeLibraries.checkBundleDirectory(
+                        Path.of("C:\\pyloros-nonexistent-" + UUID.randomUUID()),
+                        true, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS));
     }
 
     @Test
-    @DisabledOnOs(OS.WINDOWS) // the bridge checks Windows permissions
+    @DisabledOnOs(OS.WINDOWS)
     void refusesADirectoryThatOthersCanChange() throws Exception {
         Files.setPosixFilePermissions(scratch, PosixFilePermissions.fromString("rwxrwxrwx"));
         assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(scratch));
         try (var files = Files.list(scratch)) {
             assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void checksPreExistingBundleSubdirectoryBeforeWriting() throws Exception {
+        Map<String, byte[]> resources = linuxBundle(LIBRARY);
+        BundledNatives first = NativeLibraries.extractBundled(
+                scratch, LINUX, name -> open(resources, name), false, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS);
+        BundledNatives second = NativeLibraries.extractBundled(
+                scratch, LINUX, name -> open(resources, name), false, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS);
+        assertEquals(first, second);
+
+        Path targetDir = first.library().getParent();
+        Files.delete(first.library());
+        Files.delete(first.bridge());
+        Files.setPosixFilePermissions(targetDir, PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertThrows(SecurityException.class, () -> NativeLibraries.extractBundled(
+                scratch, LINUX, name -> open(resources, name), false, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS));
+        try (var files = Files.list(targetDir)) {
+            assertEquals(0, files.count());
+        }
+
+        // A newly created target directory is also verified before any file is written into it.
+        Path freshParent = Files.createDirectory(scratch.resolve("fresh-parent"));
+        Files.setPosixFilePermissions(freshParent, PosixFilePermissions.fromString("rwx------"));
+        assertThrows(SecurityException.class, () -> BundledNatives.extract(
+                freshParent, LINUX, name -> open(resources, name),
+                created -> {
+                    throw new SecurityException("refused newly created target");
+                }));
+        try (var files = Files.walk(freshParent)) {
+            assertEquals(List.of(), files.filter(Files::isRegularFile).toList());
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void refusesWindowsDirectoryWithEmptyDaclBeforeWriting() throws Exception {
+        Path sub = Files.createDirectory(scratch.resolve("empty-dacl"));
+        AclFileAttributeView view = Files.getFileAttributeView(sub, AclFileAttributeView.class);
+        List<AclEntry> saved = view.getAcl();
+        try {
+            view.setAcl(List.of());
+            assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(sub));
+        } finally {
+            view.setAcl(saved);
+        }
+        try (var files = Files.list(sub)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void refusesWindowsJunctionDirectoryBeforeWriting() throws Exception {
+        Path real = Files.createDirectory(scratch.resolve("real-target"));
+        Path link = scratch.resolve("junction-link");
+        TestNatives.createWindowsJunction(link, real);
+        try {
+            assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(link));
+        } finally {
+            Files.deleteIfExists(link);
+        }
+        try (var files = Files.list(real)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void refusesWindowsDirectoryWritableByBroadGroupBeforeWriting() throws Exception {
+        for (String sidGrant : List.of("*S-1-1-0:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)M", "*S-1-5-11:(OI)(CI)M")) {
+            Path sub = Files.createDirectory(scratch.resolve("broad-" + UUID.randomUUID()));
+            TestNatives.grantWindowsDirectory(sub, sidGrant);
+            AclFileAttributeView view = Files.getFileAttributeView(sub, AclFileAttributeView.class);
+            boolean hasEnglishBroad = view.getAcl().stream()
+                    .anyMatch(e -> NativeLibraries.isBroadWindowsPrincipal(e.principal()));
+            if ("true".equalsIgnoreCase(System.getenv("GITHUB_ACTIONS"))) {
+                assertTrue(hasEnglishBroad,
+                        "Expected English Windows CI broad principal for " + sidGrant + " in " + view.getAcl());
+            } else {
+                Assumptions.assumeTrue(hasEnglishBroad,
+                        "Localized Windows broad-group name; native loadCore SID check still enforces");
+            }
+            assertThrows(SecurityException.class, () -> NativeLibraries.loadBundled(sub));
+            try (var files = Files.list(sub)) {
+                assertEquals(0, files.count());
+            }
         }
     }
 
