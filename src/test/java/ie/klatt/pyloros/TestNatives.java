@@ -154,6 +154,14 @@ final class TestNatives {
                 "*" + sid + ":(OI)(CI)F");
     }
 
+    static void grantWindowsDirectory(Path dir, String grantSpec) throws IOException {
+        runSystemTool("icacls.exe", dir.toString(), "/grant", grantSpec);
+    }
+
+    static void createWindowsJunction(Path link, Path target) throws IOException {
+        runSystemTool("cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString());
+    }
+
     /**
      * Applies a protected DACL (inheritance removed) granting FullControl by SID
      * only to the current user and SYSTEM (S-1-5-18), matching private-key rules.
