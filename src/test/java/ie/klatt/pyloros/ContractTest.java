@@ -302,6 +302,13 @@ class ContractTest {
     }
 
     @Test
+    void asyncInterruptDuringDisplayWinsOverTheAck() throws Exception {
+        AuthenticationResult result = client.authenticateAsync(req("mock:instant:0", KEY0),
+                p -> Thread.currentThread().interrupt(), pool).get(5, TimeUnit.SECONDS);
+        assertEquals(Outcome.CANCELLED, result.outcome());
+    }
+
+    @Test
     void asyncVerified() throws Exception {
         AuthenticationResult r = client.authenticateAsync(req("mock:verify:0", KEY0), p -> {}, pool)
                 .get(5, TimeUnit.SECONDS);

@@ -65,7 +65,9 @@ public final class RemoteClient implements AutoCloseable {
 
     /**
      * Starts an attempt now and drives it on {@code executor}, which also calls
-     * the prompt handler. Cancelling the future cancels the native attempt.
+     * the prompt handler. Cancelling the future or interrupting the executor
+     * thread requests cancellation of the native attempt. An interrupt observed
+     * while displaying the prompt prevents the acknowledgement.
      * Input and capacity errors are thrown here, before any network work.
      *
      * @param request  authentication inputs and key snapshot
@@ -88,7 +90,8 @@ public final class RemoteClient implements AutoCloseable {
         try {
             executor.execute(() -> {
                 try (attempt) {
-                    future.complete(attempt.run(handler, future::isCancelled));
+                    future.complete(attempt.run(handler,
+                            () -> future.isCancelled() || Thread.currentThread().isInterrupted()));
                 } catch (Throwable t) {
                     future.completeExceptionally(t);
                 }

@@ -204,7 +204,7 @@ jobs:
       ref: ${{ needs.build-and-verify.outputs.commit_sha }}
 
   rehearse:
-    name: Package and sign with a disposable GPG key
+    name: Rehearse JAR and OpenPGP signing with disposable keys
     needs: [build-and-verify, natives]
     if: ${{ inputs.dry_run }}
     runs-on: ubuntu-24.04
@@ -289,7 +289,18 @@ jobs:
             (cd "$stage_dir" && sha256sum * > checksums.txt)
             summary_note="Ephemeral GPG signatures verified for snapshot \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
           else
-            mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
+            mvn -B -ntp -P release,natives package -DskipTests -Dgpg.skip=true
+            bash scripts/verify_release_artifacts.sh --natives
+            mv target "$RUNNER_TEMP/unsigned-jars"
+            for operation in sign verify; do
+              python3 -IB scripts/sign_jars.py "$operation" --version "$PROJECT_VERSION" \
+                --unsigned "$RUNNER_TEMP/unsigned-jars" --signed "$RUNNER_TEMP/signed-jars" \
+                --test-certificate "$RUNNER_TEMP/disposable.cer"
+            done
+            fingerprint="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="sec"{key=1} key && $1=="fpr"{print $10; key=0}')"
+            python3 -IB scripts/package_signed_jars.py --version "$PROJECT_VERSION" \
+              --signed "$RUNNER_TEMP/signed-jars" --pom pom.xml --target target --fingerprint "$fingerprint"
+            unset MAVEN_GPG_PASSPHRASE
             bash scripts/verify_release_artifacts.sh --natives --verify-signatures
             python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
             python3 -B scripts/upload_central_bundle.py stage \
@@ -297,7 +308,7 @@ jobs:
               --bundle target/central-publishing/central-bundle.zip \
               --version "$PROJECT_VERSION" \
               --out "$stage_dir"
-            summary_note="Ephemeral GPG signatures and Central bundle zip verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
+            summary_note="Disposable JAR and GPG signatures and Central bundle zip verified for \`ie.klatt.pyloros:pyloros:$PROJECT_VERSION\`."
           fi
           {
             echo '## Signed Maven bundle'
@@ -328,6 +339,8 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.build.outputs.sha256 }}
+      module-sha256: ${{ steps.build.outputs.module-sha256 }}
+      chain-sha256: ${{ steps.build.outputs.chain-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -343,7 +356,10 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.99.1 --profile minimal
-          cargo +1.99.1 build --release --locked
+          cargo +1.99.1 build --release --locked -p ssign -p ssign-pkcs11
+          cp ssign-core/src/certs/ccsca2021.der target/release/
+          echo "module-sha256=$(sha256sum target/release/libssign_pkcs11.so | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "chain-sha256=$(sha256sum target/release/ccsca2021.der | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           digest="$(sha256sum target/release/ssign | awk '{print $1}')"
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
           printf '`ssign` build SHA-256 (for transit integrity): `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
@@ -352,11 +368,14 @@ jobs:
         id: upload
         with:
           name: certum-signer-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ssign/target/release/ssign
+          path: |
+            ssign/target/release/ssign
+            ssign/target/release/libssign_pkcs11.so
+            ssign/target/release/ccsca2021.der
           if-no-files-found: error
           retention-days: 3
 
-  # The two signing jobs use the environment "release", which has only the code signing
+  # The three signing jobs use the environment "release", which has only the code signing
   # secrets. They run no Maven, no tests and no downloaded scripts.
   sign-macos:
     name: Sign and notarize the macOS bridges
@@ -710,15 +729,164 @@ jobs:
             echo 'No physical token was requested. No package was uploaded.'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  build-jars:
+    name: Build eight release JARs from verified bridges
+    needs: [build-and-verify, natives, sign-macos, sign-windows, verify-macos, verify-windows]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest: ${{ steps.build.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-linux-x86_64
+          path: ${{ runner.temp }}/bridges/linux-x86_64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-bridge-linux-aarch64
+          path: ${{ runner.temp }}/bridges/linux-aarch64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bridges
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign-windows.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bridges/windows-x86_64
+
+      - name: Stage the bridges with the signed core libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_DIGESTS: |
+            ${{ needs.natives.outputs.linux-x86_64 }}  linux-x86_64/libpyloros_jni.so
+            ${{ needs.natives.outputs.linux-aarch64 }}  linux-aarch64/libpyloros_jni.so
+            ${{ needs.sign-macos.outputs.macos-aarch64 }}  macos-aarch64/libpyloros_jni.dylib
+            ${{ needs.sign-macos.outputs.macos-x86_64 }}  macos-x86_64/libpyloros_jni.dylib
+            ${{ needs.sign-windows.outputs.sha256 }}  windows-x86_64/pyloros_jni.dll
+        run: bash scripts/stage_release_natives.sh "$RUNNER_TEMP/bridges" "$RUNNER_TEMP/core"
+
+      - name: Build release contents without credentials
+        id: build
+        env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -P release,natives package -DskipTests -Dgpg.skip=true
+          bash scripts/verify_release_artifacts.sh --natives
+          python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
+          {
+            echo 'manifest<<END'
+            (cd target && sha256sum *.jar)
+            echo END
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: unsigned-jars-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/*.jar
+          if-no-files-found: error
+          retention-days: 3
+
+  sign-jars:
+    name: Sign and timestamp all eight JARs with Certum
+    needs: [build-and-verify, signer, build-jars]
+    if: ${{ !inputs.dry_run && !inputs.reader_only }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-verify.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Re-verify green CI on the exact release commit before signing
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ needs.build-and-verify.outputs.commit_sha }}
+        run: |
+          python3 -I scripts/check_release_ci.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT_SHA" \
+            --branch master
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.signer.outputs.artifact-id }}
+          path: ${{ runner.temp }}/signer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-jars.outputs.artifact-id }}
+          path: ${{ runner.temp }}/unsigned-jars
+
+      - name: Check all build digests
+        env:
+          UNSIGNED_SHA256: ${{ needs.build-jars.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/unsigned-jars" && sha256sum --strict -c <<<"$UNSIGNED_SHA256")
+
+      - name: Embed and verify timestamped SHA-256 signatures
+        env:
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          MODULE_SHA256: ${{ needs.signer.outputs.module-sha256 }}
+          CHAIN_SHA256: ${{ needs.signer.outputs.chain-sha256 }}
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          python3 -IB scripts/sign_jars.py sign --version "$PROJECT_VERSION" \
+            --unsigned "$RUNNER_TEMP/unsigned-jars" --signed "$RUNNER_TEMP/signed-jars" \
+            --thumbprint "$EXPECTED_WINDOWS_THUMBPRINT" \
+            --pkcs11-lib "$RUNNER_TEMP/signer/libssign_pkcs11.so" --pkcs11-sha256 "$MODULE_SHA256" \
+            --cert-chain "$RUNNER_TEMP/signer/ccsca2021.der" --cert-chain-sha256 "$CHAIN_SHA256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: signed-jars-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-jars/*.jar
+          if-no-files-found: error
+          retention-days: 3
+
   publish-maven-central:
     name: Require physical token approval
-    needs: [build-and-verify, natives, sign-macos, sign-windows, verify-macos, verify-windows]
+    needs: [build-and-verify, natives, sign-macos, sign-windows, verify-macos, verify-windows, build-jars, sign-jars]
     # A reader check skips the bridge jobs. Publishing needs all of them.
     if: >-
       ${{ !cancelled() && !inputs.dry_run && needs.build-and-verify.result == 'success'
       && (inputs.reader_only || (needs.natives.result == 'success'
       && needs.sign-macos.result == 'success' && needs.verify-macos.result == 'success'
-      && needs.sign-windows.result == 'success' && needs.verify-windows.result == 'success')) }}
+      && needs.sign-windows.result == 'success' && needs.verify-windows.result == 'success'
+      && needs.build-jars.result == 'success' && needs.sign-jars.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     environment: ${{ inputs.reader_only && 'hardware-test' || 'maven-central' }}
@@ -799,38 +967,31 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.reader_only }}
         with:
-          name: unsigned-bridge-linux-x86_64
-          path: ${{ runner.temp }}/bridges/linux-x86_64
+          artifact-ids: ${{ needs.build-jars.outputs.artifact-id }}
+          path: ${{ runner.temp }}/unsigned-jars
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.reader_only }}
         with:
-          name: unsigned-bridge-linux-aarch64
-          path: ${{ runner.temp }}/bridges/linux-aarch64
+          artifact-ids: ${{ needs.sign-jars.outputs.artifact-id }}
+          path: ${{ runner.temp }}/signed-jars
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ !inputs.reader_only }}
-        with:
-          artifact-ids: ${{ needs.sign-macos.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bridges
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ !inputs.reader_only }}
-        with:
-          artifact-ids: ${{ needs.sign-windows.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bridges/windows-x86_64
-
-      - name: Stage the bridges with the signed core libraries
+      - name: Verify the embedded signatures and original contents before the physical prompt
         if: ${{ !inputs.reader_only }}
         env:
           GH_TOKEN: ${{ github.token }}
-          BRIDGE_DIGESTS: |
-            ${{ needs.natives.outputs.linux-x86_64 }}  linux-x86_64/libpyloros_jni.so
-            ${{ needs.natives.outputs.linux-aarch64 }}  linux-aarch64/libpyloros_jni.so
-            ${{ needs.sign-macos.outputs.macos-aarch64 }}  macos-aarch64/libpyloros_jni.dylib
-            ${{ needs.sign-macos.outputs.macos-x86_64 }}  macos-x86_64/libpyloros_jni.dylib
-            ${{ needs.sign-windows.outputs.sha256 }}  windows-x86_64/pyloros_jni.dll
-        run: bash scripts/stage_release_natives.sh "$RUNNER_TEMP/bridges" "$RUNNER_TEMP/core"
+          PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          UNSIGNED_SHA256: ${{ needs.build-jars.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/unsigned-jars" && sha256sum --strict -c <<<"$UNSIGNED_SHA256")
+          python3 -IB scripts/sign_jars.py verify --version "$PROJECT_VERSION" \
+            --unsigned "$RUNNER_TEMP/unsigned-jars" --signed "$RUNNER_TEMP/signed-jars" \
+            --thumbprint "$EXPECTED_WINDOWS_THUMBPRINT"
+          bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core"
+          python3 -B scripts/natives_jars.py verify "$RUNNER_TEMP/signed-jars" "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
+          # The live approval client already has its own private copy of the tested SDK.
+          mv target "$RUNNER_TEMP/gate-build"
 
       - name: Require fresh hardware approval over mutual TLS
         id: approval
@@ -859,7 +1020,7 @@ jobs:
           echo "## Pyloros · Physical $TOKEN_PROFILE approval verified over mTLS" >> "$GITHUB_STEP_SUMMARY"
           echo "Commit \`$GITHUB_SHA\` · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build, sign, verify, and stage the Maven bundle before upload
+      - name: Add OpenPGP signatures to the verified JARs and stage the Maven bundle
         id: stage
         if: ${{ success() && !inputs.reader_only && steps.approval.outcome == 'success' }}
         env:
@@ -868,6 +1029,9 @@ jobs:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
+          private_key="$MAVEN_GPG_PRIVATE_KEY"
+          passphrase="$MAVEN_GPG_PASSPHRASE"
+          unset MAVEN_GPG_PRIVATE_KEY MAVEN_GPG_PASSPHRASE
           gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-release.XXXXXX")"
           chmod 700 "$gpg_home"
           cleanup_gpg() {
@@ -877,11 +1041,13 @@ jobs:
           trap cleanup_gpg EXIT
 
           export GNUPGHOME="$gpg_home"
-          printf '%s\n' "$MAVEN_GPG_PRIVATE_KEY" | gpg --batch --no-tty --import >/dev/null
+          printf '%s\n' "$private_key" | gpg --batch --no-tty --import >/dev/null
 
-          mvn -B -ntp -P release,natives deploy \
-            -DskipTests -DskipITs \
-            -Dpyloros.central.skipUpload=true
+          unset private_key
+          fingerprint="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="sec"{key=1} key && $1=="fpr"{print $10; key=0}')"
+          MAVEN_GPG_PASSPHRASE="$passphrase" python3 -IB scripts/package_signed_jars.py --version "$PROJECT_VERSION" \
+            --signed "$RUNNER_TEMP/signed-jars" --pom pom.xml --target target --fingerprint "$fingerprint"
+          unset passphrase
           bash scripts/verify_release_artifacts.sh --natives --verify-signatures
           python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
 

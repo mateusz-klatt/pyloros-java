@@ -4,19 +4,19 @@ Java 17+ binding for the libpyloros remote client C ABI 1.0
 (`include/pyloros/pyloros.h` in the core repository, frozen at SHA-256
 `3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`).
 
-Version 1.3.0 is for libpyloros 1.3.0. Add the classes and the native libraries for
+Version 1.3.1 is for libpyloros 1.3.0. Add the classes and the native libraries for
 each platform on which your application runs:
 
 ```xml
 <dependency>
   <groupId>ie.klatt.pyloros</groupId>
   <artifactId>pyloros</artifactId>
-  <version>1.3.0</version>
+  <version>1.3.1</version>
 </dependency>
 <dependency>
   <groupId>ie.klatt.pyloros</groupId>
   <artifactId>pyloros</artifactId>
-  <version>1.3.0</version>
+  <version>1.3.1</version>
   <classifier>natives-linux-x86_64</classifier>
   <scope>runtime</scope>
 </dependency>
@@ -34,6 +34,12 @@ The macOS files are signed with an Apple Developer ID and notarized. The Windows
 have an Authenticode signature. `NativeLibraries.loadBundled` loads them.
 The [GitHub releases](https://github.com/mateusz-klatt/pyloros-java/releases) have the
 same files as Maven Central.
+
+Starting with 1.3.1, the release workflow signs the SDK, sources, Javadoc and
+all five native JARs with the project’s Certum code signing certificate. To
+check a downloaded JAR, use `jarsigner -verify -strict -verbose -certs FILE.jar`
+and check the signer. Each JAR and the POM also have a detached OpenPGP
+signature (`.asc`). See [release verification](docs/releasing.md#jar-signatures).
 
 ## Layout
 
