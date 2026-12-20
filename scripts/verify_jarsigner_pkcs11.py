@@ -6,12 +6,12 @@ pyloros, pyloros-java, or pyloros-dotnet (all share one Certum SimplySign accoun
 
 Required environment variables (never passed on CLI argv):
   CERTUM_EMAIL  Certum SimplySign account email
-  CERTUM_TOKEN  Current 6-digit one-time code (preferred for local manual tests), OR
-  CERTUM_OTP    Base32 TOTP seed
+  CERTUM_TOKEN  Current 6-digit one-time code
 """
 
 import argparse
 import base64
+from collections.abc import Mapping
 import os
 from pathlib import Path
 import re
@@ -27,14 +27,28 @@ DEFAULT_TSA_URL = "http://time.certum.pl/"
 DEFAULT_TIMEOUT_SECONDS = 180
 # Minimum safe child environment variables forwarded to jarsigner / libssign_pkcs11.
 PASSTHROUGH_ENV_VARS = ("HOME", "PATH", "JAVA_HOME", "LANG", "LC_ALL", "SystemRoot", "TEMP", "TMP")
-ALIAS_SAFE_RE = re.compile(r"^[^\r\n\x00]{1,128}$")
+JDK_LOCALE = ("-J-Duser.language=en", "-J-Duser.country=US")
+WARNING_RE = re.compile(r"^\s*warnings?\s*:", re.IGNORECASE | re.MULTILINE)
 PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----[\r\n]+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----")
 
 
 def _validate_tsa_url(url: str) -> str:
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or any(ch.isspace() for ch in url):
-        raise ValueError(f"Invalid TSA URL (expected http:// or https://): {url!r}")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Invalid TSA URL") from None
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.netloc.endswith(":")
+        or port == 0
+        or any(c in url for c in ("\\", "?", "#"))
+        or not url.isprintable()
+        or any(ch.isspace() for ch in url)
+    ):
+        raise ValueError("Invalid TSA URL (expected HTTP or HTTPS without credentials, query or fragment)")
     return url
 
 
@@ -49,8 +63,8 @@ def _validate_pkcs11_library(path: Path) -> Path:
 
 
 def _validate_alias(alias: str) -> str:
-    if not ALIAS_SAFE_RE.fullmatch(alias) or not alias.strip():
-        raise ValueError(f"Invalid certificate alias: {alias!r}")
+    if not alias or len(alias) > 128 or not alias.isprintable() or alias != alias.strip() or alias.startswith("-"):
+        raise ValueError("Invalid certificate alias")
     return alias
 
 
@@ -68,7 +82,6 @@ def _prepare_cert_chain_pem(
     cfg_path: Path,
     alias: str,
     child_env: dict[str, str],
-    secrets_to_mask: tuple[str, ...],
     timeout: int,
 ) -> Path:
     if cert_chain.is_symlink() or not cert_chain.is_file():
@@ -109,9 +122,7 @@ def _prepare_cert_chain_pem(
             "-alias",
             alias,
         ]
-        leaf_stdout, _ = _run_tool(
-            "keytool", export_cmd, env=child_env, secrets_to_mask=secrets_to_mask, timeout=timeout
-        )
+        leaf_stdout = _run_tool("keytool", export_cmd, env=child_env, timeout=timeout)
         leaf_match = PEM_CERT_RE.search(leaf_stdout)
         if not leaf_match:
             raise ValueError("keytool -exportcert did not return a PEM leaf certificate on stdout")
@@ -124,38 +135,48 @@ def _prepare_cert_chain_pem(
 
 def _create_probe_jar(path: Path, label: str) -> None:
     manifest = "Manifest-Version: 1.0\r\nCreated-By: pyloros-jarsigner-probe\r\n\r\n"
-    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("META-INF/MANIFEST.MF", manifest.encode("ascii"))
-        zf.writestr(f"probe/{label}.txt", f"pyloros jarsigner probe ({label})\n".encode("utf-8"))
+    entries = (("META-INF/MANIFEST.MF", manifest), (f"probe/{label}.txt", f"pyloros jarsigner probe ({label})\n"))
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, content in entries:
+            # jarsigner warns about POSIX permissions because a JAR signature does not cover them.
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 0  # MS-DOS
+            entry.external_attr = 0x20  # archive bit
+            zf.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def _redact(text: str, secrets_to_mask: tuple[str, ...]) -> str:
-    masked = text
-    for secret in secrets_to_mask:
-        if secret:
-            masked = masked.replace(secret, "[REDACTED]")
-    return masked
+def _copy_input_jar(jar: Path, directory: Path) -> Path:
+    if jar.is_symlink() or not jar.is_file():
+        raise ValueError("JAR must be an existing regular file")
+    copy = directory / jar.name
+    if copy.exists():
+        raise ValueError("Duplicate JAR filename")
+    shutil.copyfile(jar, copy)
+    try:
+        with zipfile.ZipFile(copy) as archive:
+            names = archive.namelist()
+            if not any(not n.endswith("/") for n in names) or len(names) != len(set(names)):
+                raise ValueError("Empty JAR or duplicate entries")
+    except zipfile.BadZipFile:
+        raise ValueError("Invalid JAR format") from None
+    return copy
 
 
-def _build_child_env(env: dict[str, str], runtime_dir: Path) -> tuple[dict[str, str], tuple[str, ...]]:
+def _build_child_env(env: Mapping[str, str], runtime_dir: Path) -> dict[str, str]:
     email = env.get("CERTUM_EMAIL", "").strip()
-    token = env.get("CERTUM_TOKEN", "").strip()
-    otp = env.get("CERTUM_OTP", "").strip()
+    token = env.get("CERTUM_TOKEN", "")
     if not email:
         raise ValueError("Set CERTUM_EMAIL in the environment before running this check")
-    if not token and not otp:
-        raise ValueError("Set CERTUM_TOKEN (6-digit code, preferred) or CERTUM_OTP in the environment")
+    if not re.fullmatch(r"[0-9]{6}", token):
+        raise ValueError("Set CERTUM_TOKEN to the current 6-digit code")
 
     child = {key: env[key] for key in PASSTHROUGH_ENV_VARS if key in env}
     child["CERTUM_EMAIL"] = email
-    if token:
-        child["CERTUM_TOKEN"] = token
-    if otp:
-        child["CERTUM_OTP"] = otp
+    child["CERTUM_TOKEN"] = token
     child["XDG_RUNTIME_DIR"] = str(runtime_dir)
     # Dummy PKCS#11 PIN passed via env (never argv) so jarsigner never prompts on stdin.
     child["PYLOROS_PKCS11_PIN"] = "none"
-    return child, (email, token, otp)
+    return child
 
 
 def _run_tool(
@@ -163,27 +184,27 @@ def _run_tool(
     cmd: list[str],
     *,
     env: dict[str, str],
-    secrets_to_mask: tuple[str, ...],
     timeout: int,
-) -> tuple[str, str]:
+) -> str:
     try:
         result = subprocess.run(
-            cmd,
+            [cmd[0], *JDK_LOCALE, *cmd[1:]],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError(f"{tool_name} timed out after {timeout}s") from exc
-    stdout = _redact(result.stdout or "", secrets_to_mask)
-    stderr = _redact(result.stderr or "", secrets_to_mask)
-    combined = (stdout + "\n" + stderr).strip()
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{tool_name} timed out after {timeout}s") from None
+    # Provider diagnostics may contain account data. Never copy them into the error message.
     if result.returncode != 0:
-        raise ValueError(f"{tool_name} exited with code {result.returncode}: {combined[:600]}")
-    return stdout, combined
+        raise ValueError(f"{tool_name} exited with code {result.returncode}")
+    if WARNING_RE.search(result.stdout) or WARNING_RE.search(result.stderr):
+        raise ValueError(f"{tool_name} emitted warnings")
+    return result.stdout
 
 
 def _resolve_sibling_keytool(jarsigner_bin: str) -> str:
@@ -216,7 +237,7 @@ def verify_jarsigner_pkcs11(
         raise ValueError(f"jarsigner executable not found: {jarsigner_bin!r}")
     resolved_keytool = keytool_bin or _resolve_sibling_keytool(jarsigner_bin)
 
-    source_env = dict(os.environ) if env is None else dict(env)
+    source_env = os.environ if env is None else env
     with tempfile.TemporaryDirectory(prefix="pyloros-jarsigner-probe-") as tmp_str:
         work_dir = Path(tmp_str)
         os.chmod(work_dir, 0o700)
@@ -224,11 +245,21 @@ def verify_jarsigner_pkcs11(
         runtime_dir.mkdir(mode=0o700)
         (runtime_dir / "ssign").mkdir(mode=0o700)
 
-        child_env, secrets_to_mask = _build_child_env(source_env, runtime_dir)
+        child_env = _build_child_env(source_env, runtime_dir)
         verify_env = {key: child_env[key] for key in PASSTHROUGH_ENV_VARS if key in child_env}
         cfg_path = work_dir / "pkcs11.cfg"
         cfg_path.write_text(_build_pkcs11_config(lib_path), encoding="utf-8")
         os.chmod(cfg_path, 0o600)
+
+        # Check all inputs before keytool opens a session that may consume the one-time code.
+        jars_dir = work_dir / "jars"
+        jars_dir.mkdir(mode=0o700)
+        target_jars = [_copy_input_jar(jar, jars_dir) for jar in jars or []]
+        if not target_jars:
+            for idx in (1, 2):
+                probe = jars_dir / f"probe-{idx}.jar"
+                _create_probe_jar(probe, f"jar-{idx}")
+                target_jars.append(probe)
 
         chain_pem = (
             _prepare_cert_chain_pem(
@@ -238,32 +269,11 @@ def verify_jarsigner_pkcs11(
                 cfg_path=cfg_path,
                 alias=safe_alias,
                 child_env=child_env,
-                secrets_to_mask=secrets_to_mask,
                 timeout=timeout,
             )
             if cert_chain is not None
             else None
         )
-
-        jars_dir = work_dir / "jars"
-        jars_dir.mkdir(mode=0o700)
-        target_jars: list[Path] = []
-        if jars:
-            for jar in jars:
-                if jar.is_symlink() or not jar.is_file():
-                    raise ValueError(f"JAR must be an existing regular file: {jar}")
-                # Work on disposable copies so user JARs are never modified in place.
-                copy_path = jars_dir / jar.name
-                if copy_path.exists():
-                    raise ValueError(f"Duplicate JAR filename: {jar.name}")
-                shutil.copy2(jar, copy_path)
-                target_jars.append(copy_path)
-        else:
-            # Two probe JARs verify both signing and cached-session reuse across multiple JARs.
-            for idx in (1, 2):
-                probe = jars_dir / f"probe-{idx}.jar"
-                _create_probe_jar(probe, f"jar-{idx}")
-                target_jars.append(probe)
 
         verified_names: list[str] = []
         for jar_path in target_jars:
@@ -290,22 +300,14 @@ def verify_jarsigner_pkcs11(
                 sign_cmd.extend(["-certchain", str(chain_pem)])
             sign_cmd.extend([str(jar_path), safe_alias])
 
-            _run_tool("jarsigner", sign_cmd, env=child_env, secrets_to_mask=secrets_to_mask, timeout=timeout)
+            sign_out = _run_tool("jarsigner", sign_cmd, env=child_env, timeout=timeout)
+            if "jar signed." not in sign_out.splitlines():
+                raise ValueError("jarsigner did not report a successful signature")
 
-            verify_cmd = [jarsigner_bin, "-verify", "-strict", "-verbose:summary", str(jar_path)]
-            _, verify_out = _run_tool(
-                "jarsigner", verify_cmd, env=verify_env, secrets_to_mask=secrets_to_mask, timeout=timeout
-            )
-            if "jar verified." not in verify_out:
-                raise ValueError(
-                    f"jarsigner -verify -strict did not report 'jar verified.' for {jar_path.name}: "
-                    f"{verify_out[:400]}"
-                )
-            if "Warning:" in verify_out:
-                raise ValueError(
-                    f"jarsigner -verify -strict emitted warnings for {jar_path.name}: "
-                    f"{verify_out[:400]}"
-                )
+            verify_cmd = [jarsigner_bin, "-verify", "-strict", str(jar_path)]
+            verify_out = _run_tool("jarsigner -verify -strict", verify_cmd, env=verify_env, timeout=timeout)
+            if "jar verified." not in verify_out.splitlines():
+                raise ValueError("jarsigner -verify -strict did not report a verified JAR")
             verified_names.append(jar_path.name)
 
     return verified_names

@@ -178,6 +178,31 @@ builds the selected revision again and signs it with the release GPG key.
      `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_KEY`. Keep the Maven Central and GPG
      secrets in `maven-central`, so that no job can read both.
 
+## Checking JAR signing separately
+
+The 1.3.0 JARs have detached OpenPGP signatures. The Windows DLLs and macOS
+libraries inside the native JARs also have platform signatures.
+
+The manual probe in `scripts/verify_jarsigner_pkcs11.py` tests whether a
+local JDK can sign two disposable JARs through the Certum PKCS#11 module.
+Use a trusted build of `ssign-pkcs11` from the revision pinned in
+`release.yml`. Run the probe on a controlled workstation while the shared
+signing account is idle. It requests real signatures and timestamps.
+
+Supply `CERTUM_EMAIL` and a fresh six-digit `CERTUM_TOKEN` through the local
+process environment. Keep them out of command arguments and shell history.
+
+```sh
+python3 -IB scripts/verify_jarsigner_pkcs11.py \
+  --pkcs11-lib /trusted/path/libssign_pkcs11.so \
+  --cert-chain /trusted/path/ccsca2021.der
+```
+
+Use the intermediate certificate for the signing identity. With `--jars`,
+the probe signs temporary copies and leaves the input files intact. It
+requires strict verification without warnings. It does not publish artifacts
+or change the release workflow. CI runs only the offline unit tests.
+
 ## Release checklist
 
 1. **Verify dry-run packaging & signing first**

@@ -7,6 +7,8 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).parent))
 import verify_jarsigner_pkcs11 as vjp
@@ -38,6 +40,7 @@ record = {{
     "chain": chain_content,
     "has_email": bool(os.environ.get("CERTUM_EMAIL")),
     "has_token": bool(os.environ.get("CERTUM_TOKEN")),
+    "has_seed": "CERTUM_OTP" in os.environ,
     "pin": os.environ.get("PYLOROS_PKCS11_PIN"),
     "xdg_dir_exists": Path(os.environ.get("XDG_RUNTIME_DIR", ""), "ssign").is_dir(),
 }}
@@ -53,8 +56,17 @@ if mode == "fail_echo_secret":
 if "-verify" in args:
     if mode == "warn":
         print("jar verified.\\nWarning:\\nThe signer's certificate chain is invalid.")
+    elif mode == "bad_verify":
+        print("not jar verified.")
     else:
         print("jar verified.")
+elif mode == "warn_sign":
+    print("jar signed.")
+    print("Warning: provider warning", file=sys.stderr)
+elif mode == "bad_sign":
+    print("not jar signed.")
+else:
+    print("jar signed.")
 """,
         encoding="utf-8",
     )
@@ -95,6 +107,7 @@ class VerifyJarsignerPkcs11Test(unittest.TestCase):
                     "PATH": os.environ.get("PATH", ""),
                     "CERTUM_EMAIL": "operator@example.invalid",
                     "CERTUM_TOKEN": "123456",
+                    "CERTUM_OTP": "must-not-be-forwarded",
                 },
             )
             self.assertEqual(verified, ["probe-1.jar", "probe-2.jar"])
@@ -110,6 +123,11 @@ class VerifyJarsignerPkcs11Test(unittest.TestCase):
             verify_calls = [r for r in records if "-verify" in r["args"]]
             self.assertEqual(len(sign_calls), 2)
             self.assertEqual(len(verify_calls), 2)
+            for call in records:
+                self.assertIn("-J-Duser.language=en", call["args"])
+                self.assertIn("-J-Duser.country=US", call["args"])
+                self.assertFalse(call["has_seed"])
+                self.assertFalse(Path(call["args"][-1 if "-verify" in call["args"] else -2]).exists())
             for call in sign_calls:
                 self.assertIn("-addprovider", call["args"])
                 self.assertIn("SunPKCS11", call["args"])
@@ -128,6 +146,9 @@ class VerifyJarsignerPkcs11Test(unittest.TestCase):
                 self.assertTrue(call["chain"].startswith("-----BEGIN CERTIFICATE-----\nTEVBRi1DRVJUCg=="))
             for call in verify_calls:
                 self.assertIn("-strict", call["args"])
+                self.assertFalse(call["has_email"])
+                self.assertFalse(call["has_token"])
+                self.assertIsNone(call["pin"])
 
     def test_redacts_secrets_on_failure_and_rejects_warnings_and_bad_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,7 +171,8 @@ class VerifyJarsignerPkcs11Test(unittest.TestCase):
             msg = str(ctx.exception)
             self.assertNotIn("secret-email@example.invalid", msg)
             self.assertNotIn("654321", msg)
-            self.assertIn("[REDACTED]", msg)
+            self.assertNotIn("signing failed for", msg)
+            self.assertIn("exited with code 1", msg)
 
             warn_dir = root / "warn"
             warn_dir.mkdir()
@@ -176,6 +198,79 @@ class VerifyJarsignerPkcs11Test(unittest.TestCase):
                     jarsigner_bin=str(warn_js),
                     env={"PATH": os.environ.get("PATH", "")},
                 )
+
+    def test_probe_has_no_posix_attributes_that_trigger_jdk_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = Path(tmp) / "probe.jar"
+            vjp._create_probe_jar(jar, "sample")
+            with zipfile.ZipFile(jar) as archive:
+                self.assertEqual(archive.namelist(), ["META-INF/MANIFEST.MF", "probe/sample.txt"])
+                for entry in archive.infolist():
+                    self.assertEqual(entry.create_system, 0)
+                    self.assertEqual(entry.external_attr, 0x20)
+                    self.assertTrue(archive.read(entry))
+
+    def test_only_a_six_digit_code_is_accepted(self):
+        for token in ("", "12345", "1234567", "١٢٣٤٥٦", "123456\n", "abcdef"):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "CERTUM_TOKEN"):
+                vjp._build_child_env(
+                    {"CERTUM_EMAIL": "a@example.invalid", "CERTUM_TOKEN": token, "CERTUM_OTP": "ignored"},
+                    Path("."),
+                )
+
+    def test_invalid_inputs_are_rejected_before_keytool_or_signing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(vjp, "_run_tool") as run:
+            root = Path(tmp)
+            placeholder = root / "placeholder"
+            placeholder.write_bytes(b"fixture")
+            jar = root / "valid.jar"
+            vjp._create_probe_jar(jar, "valid")
+            symlink = root / "link.jar"
+            symlink.symlink_to(jar)
+            invalid = [
+                {"jars": [jar, root / "missing.jar"]},
+                {"jars": [jar, jar]},
+                {"jars": [symlink]},
+                {"jars": [placeholder]},
+                {"alias": "-option"},
+                {"alias": "test\nname"},
+                {"tsa_url": "https://:443"},
+                {"tsa_url": "https://example.invalid:bad"},
+                {"tsa_url": "https://example.invalid:65536"},
+                {"tsa_url": "https://user@example.invalid"},
+                {"tsa_url": "https://example.invalid/?token=test"},
+                {"tsa_url": "http://example.invalid/a b"},
+            ]
+            for args in invalid:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    vjp.verify_jarsigner_pkcs11(
+                        pkcs11_lib=placeholder,
+                        cert_chain=placeholder,
+                        jarsigner_bin=sys.executable,
+                        keytool_bin=sys.executable,
+                        env={"CERTUM_EMAIL": "a@example.invalid", "CERTUM_TOKEN": "123456"},
+                        **args,
+                    )
+            run.assert_not_called()
+
+    def test_refuses_partial_success_messages_and_signing_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "placeholder"
+            library.write_bytes(b"fixture")
+            jar = root / "original.jar"
+            vjp._create_probe_jar(jar, "test")
+            initial = jar.read_bytes()
+            for mode in ("bad_sign", "bad_verify", "warn_sign"):
+                tool, _ = _write_fake_jarsigner(root / mode, mode)
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    vjp.verify_jarsigner_pkcs11(
+                        pkcs11_lib=library,
+                        jarsigner_bin=str(tool),
+                        jars=[jar],
+                        env={"CERTUM_EMAIL": "a@example.invalid", "CERTUM_TOKEN": "123456"},
+                    )
+                self.assertEqual(jar.read_bytes(), initial)
 
 
 if __name__ == "__main__":
