@@ -57,6 +57,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     outputs:
       commit_sha: ${{ steps.resolve.outputs.commit_sha }}
       project_version: ${{ steps.resolve.outputs.project_version }}
@@ -70,6 +71,23 @@ jobs:
             echo "::error::Invalid ref input format"
             exit 1
           fi
+
+      - name: Stage release CI verifier from workflow commit
+        if: ${{ !inputs.dry_run && !inputs.reader_only }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-ci-gate
+          sparse-checkout: scripts/check_release_ci.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Copy release CI verifier outside workspace
+        if: ${{ !inputs.dry_run && !inputs.reader_only }}
+        run: |
+          set -euo pipefail
+          cp .release-ci-gate/scripts/check_release_ci.py "$RUNNER_TEMP/check_release_ci.py"
+          rm -rf .release-ci-gate
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,6 +120,17 @@ jobs:
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "project_version=$version" >> "$GITHUB_OUTPUT"
           echo "Resolved ref $REQUESTED_REF -> $sha (version $version)"
+
+      - name: Require green CI on the exact release commit
+        if: ${{ !inputs.dry_run && !inputs.reader_only }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ steps.resolve.outputs.commit_sha }}
+        run: |
+          python3 -I "$RUNNER_TEMP/check_release_ci.py" \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT_SHA" \
+            --branch master
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

@@ -190,9 +190,11 @@ builds the selected revision again and signs it with the release GPG key.
 2. **Prepare the release commit**
    - Bump `<version>` in `pom.xml` from `-SNAPSHOT` to the target semantic
      version (the live publish job refuses `-SNAPSHOT` versions fail-closed).
-   - Confirm `CI` (`test (ubuntu-24.04)`, `test (macos-15)`, `sonar`) is green
-     on the exact release commit. Do not create the tag: a live run refuses a
-     version that already has a tag, a release or a draft.
+   - Confirm `CI` (`test (ubuntu-24.04)`, `test (macos-15)`, `test (windows-2022)`,
+     `sonar`) is green on the exact release commit. Live publishing runs enforce
+     this automatically via `scripts/check_release_ci.py` before building or
+     signing bridges. Do not create the tag: a live run refuses a version that
+     already has a tag, a release or a draft.
 
 3. **Dispatch live Central Portal upload**
    - Choose `auto_publish=false` (recommended default so the validated bundle can
