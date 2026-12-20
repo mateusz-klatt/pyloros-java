@@ -228,9 +228,14 @@ class RealLibraryTest {
         AtomicReference<AuthenticationResult> result = new AtomicReference<>();
         Thread t = new Thread(() -> result.set(client.authenticate(request().build(), p -> shown.displayed())));
         t.start();
-        assertTrue(shown.awaitAck(10, TimeUnit.SECONDS), "prompt shown and acknowledged");
-        t.interrupt();
-        t.join(TimeUnit.SECONDS.toMillis(10));
+        try {
+            // Only the stub observes the driver's short sleep. Interrupting before the
+            // stub sees it would make a successful cancellation look like a lost ACK.
+            assertTrue(shown.readyToCancel.await(10, TimeUnit.SECONDS), "stub observed the display ACK");
+        } finally {
+            t.interrupt();
+            t.join(TimeUnit.SECONDS.toMillis(10));
+        }
         assertFalse(t.isAlive(), "attempt ended");
         stub.awaitDone();
         assertEquals(Outcome.CANCELLED, result.get().outcome());
@@ -244,6 +249,7 @@ class RealLibraryTest {
      */
     static final class Display {
         private final CountDownLatch shown = new CountDownLatch(1);
+        private final CountDownLatch readyToCancel = new CountDownLatch(1);
         private volatile Thread driver;
 
         void displayed() {
@@ -371,6 +377,7 @@ class RealLibraryTest {
                 // On Windows Winsock, cancelling an active TLS socket can send TCP RST
                 // (WSAECONNRESET) during read or SSLSocket.close().
                 awaitingCancelClose = true;
+                shown.readyToCancel.countDown();
                 try {
                     while (in.read() >= 0) {
                         // Drain until EOF or reset.
