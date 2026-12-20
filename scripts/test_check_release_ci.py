@@ -349,7 +349,7 @@ class CheckReleaseCiTest(unittest.TestCase):
             )
         del state["runs_total_count"]
 
-        # Malformed newer failed run missing identity fields must fail closed instead of being dropped.
+        # Malformed newer failed run (missing, whitespace-only, or bad SHA) must fail closed.
         for missing_field in ("path", "head_sha", "head_branch", "event"):
             malformed = _make_run(605, 65, conclusion="failure")
             del malformed[missing_field]
@@ -360,6 +360,23 @@ class CheckReleaseCiTest(unittest.TestCase):
                 crc.verify_release_ci(
                     REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
                 )
+
+            blank = _make_run(606, 66, conclusion="failure")
+            blank[missing_field] = "   "
+            state["runs"] = [_make_run(601, 61, conclusion="success"), blank]
+            with self.subTest(blank_field=missing_field), self.assertRaisesRegex(
+                ValueError, f"Invalid CI run field '{missing_field}'"
+            ):
+                crc.verify_release_ci(
+                    REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+                )
+
+        bad_sha_run = _make_run(607, 67, head_sha="bad-sha", conclusion="failure")
+        state["runs"] = [_make_run(601, 61, conclusion="success"), bad_sha_run]
+        with self.assertRaisesRegex(ValueError, "Invalid CI run field 'head_sha'"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
 
         # Newer failed run missing run_number must not default to 0 and lose to an older green run.
         malformed_failed = _make_run(602, 62, conclusion="failure")

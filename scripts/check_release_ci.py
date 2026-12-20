@@ -101,7 +101,7 @@ def _require_positive_int(obj: dict, key: str, context: str) -> int:
 
 def _require_non_empty_str(obj: dict, key: str, context: str) -> str:
     value = obj.get(key)
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Invalid {context} field {key!r}: {value!r}")
     return value
 
@@ -227,6 +227,8 @@ def _fetch_latest_green_run(
         run_number = _require_positive_int(run, "run_number", "CI run")
         run_attempt = _require_positive_int(run, "run_attempt", "CI run")
         head_sha = _require_non_empty_str(run, "head_sha", "CI run")
+        if not COMMIT_SHA_RE.fullmatch(head_sha):
+            raise ValueError(f"Invalid CI run field 'head_sha': {head_sha!r}")
         head_branch = _require_non_empty_str(run, "head_branch", "CI run")
         event = _require_non_empty_str(run, "event", "CI run")
         path = _require_non_empty_str(run, "path", "CI run")
