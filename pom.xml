@@ -61,6 +61,8 @@
     <gpg.skip>false</gpg.skip>
     <pyloros.central.autoPublish>false</pyloros.central.autoPublish>
     <pyloros.central.waitUntil>validated</pyloros.central.waitUntil>
+    <pyloros.central.waitMaxTime>3600</pyloros.central.waitMaxTime>
+    <pyloros.central.skipUpload>false</pyloros.central.skipUpload>
   </properties>
 
   <dependencies>
@@ -435,6 +437,8 @@
               <publishingServerId>central</publishingServerId>
               <autoPublish>${pyloros.central.autoPublish}</autoPublish>
               <waitUntil>${pyloros.central.waitUntil}</waitUntil>
+              <waitMaxTime>${pyloros.central.waitMaxTime}</waitMaxTime>
+              <skipUpload>${pyloros.central.skipUpload}</skipUpload>
             </configuration>
           </plugin>
         </plugins>

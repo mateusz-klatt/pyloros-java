@@ -134,15 +134,43 @@ jobs:
           python3 -B scripts/test_sign_windows.py
           python3 -B scripts/test_stage_release_natives.py
           python3 -B scripts/test_draft_github_release.py
+          python3 -B scripts/test_upload_central_bundle.py
           input="$RUNNER_TEMP/natives-input"
           PYTHONPATH=scripts python3 -B -c 'import pathlib, sys, test_natives_jars; test_natives_jars.write_input(pathlib.Path(sys.argv[1]))' "$input"
           python3 -B scripts/natives_jars.py stage "$input" build/natives
           mvn -B -ntp -P natives package -DskipTests
           name="$(basename "$(ls target/pyloros-*-natives-linux-x86_64.jar)" -natives-linux-x86_64.jar)"
+          version="${name#pyloros-}"
           python3 -B scripts/natives_jars.py verify target "$name"
-          mvn -B -ntp -P release,natives package -DskipTests -Dgpg.skip=true
-          python3 -B scripts/natives_jars.py verify target "$name"
-          bash scripts/verify_release_artifacts.sh --natives
+
+          gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-natives-ci.XXXXXX")"
+          chmod 700 "$gpg_home"
+          cleanup_gpg() {
+            GNUPGHOME="$gpg_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+            rm -rf "$gpg_home"
+          }
+          trap cleanup_gpg EXIT
+
+          passphrase="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          export GNUPGHOME="$gpg_home"
+          export MAVEN_GPG_PASSPHRASE="$passphrase"
+          gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 0 \
+            --quick-generate-key "Pyloros CI Ephemeral Natives Test" default default never <<<"$passphrase"
+
+          if [[ "$version" == *-SNAPSHOT ]]; then
+            mvn -B -ntp -P release,natives verify -DskipTests -DskipITs
+            python3 -B scripts/natives_jars.py verify target "$name"
+            bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+          else
+            mvn -B -ntp -P release,natives deploy -DskipTests -DskipITs -Dpyloros.central.skipUpload=true
+            python3 -B scripts/natives_jars.py verify target "$name"
+            bash scripts/verify_release_artifacts.sh --natives --verify-signatures
+            python3 -B scripts/upload_central_bundle.py stage \
+              --target target \
+              --bundle target/central-publishing/central-bundle.zip \
+              --version "$version" \
+              --out "$RUNNER_TEMP/maven-release-ci"
+          fi
 
   test-windows:
     name: test (windows-2022)
