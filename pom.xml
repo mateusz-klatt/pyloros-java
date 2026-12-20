@@ -330,8 +330,8 @@
               <doclint>all</doclint>
               <failOnError>true</failOnError>
               <failOnWarnings>true</failOnWarnings>
-              <reportOutputDirectory>${project.build.directory}</reportOutputDirectory>
-              <destDir>apidocs</destDir>
+              <!-- javadoc-no-fork appends apidocs to this report directory. -->
+              <outputDirectory>${project.build.directory}</outputDirectory>
             </configuration>
             <executions>
               <execution>
