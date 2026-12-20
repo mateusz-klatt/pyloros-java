@@ -977,6 +977,7 @@ jobs:
           path: ${{ runner.temp }}/signed-jars
 
       - name: Verify the embedded signatures and original contents before the physical prompt
+        id: verified-jars
         if: ${{ !inputs.reader_only }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -990,6 +991,11 @@ jobs:
             --thumbprint "$EXPECTED_WINDOWS_THUMBPRINT"
           bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core"
           python3 -B scripts/natives_jars.py verify "$RUNNER_TEMP/signed-jars" "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
+          {
+            echo 'manifest<<END'
+            (cd "$RUNNER_TEMP/signed-jars" && sha256sum *.jar)
+            echo END
+          } >> "$GITHUB_OUTPUT"
           # The live approval client already has its own private copy of the tested SDK.
           mv target "$RUNNER_TEMP/gate-build"
 
@@ -1025,6 +1031,7 @@ jobs:
         if: ${{ success() && !inputs.reader_only && steps.approval.outcome == 'success' }}
         env:
           PROJECT_VERSION: ${{ needs.build-and-verify.outputs.project_version }}
+          VERIFIED_JARS: ${{ steps.verified-jars.outputs.manifest }}
           MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: |
@@ -1032,6 +1039,7 @@ jobs:
           private_key="$MAVEN_GPG_PRIVATE_KEY"
           passphrase="$MAVEN_GPG_PASSPHRASE"
           unset MAVEN_GPG_PRIVATE_KEY MAVEN_GPG_PASSPHRASE
+          (cd "$RUNNER_TEMP/signed-jars" && sha256sum --strict -c <<<"$VERIFIED_JARS")
           gpg_home="$(mktemp -d "${RUNNER_TEMP}/pyloros-gpg-release.XXXXXX")"
           chmod 700 "$gpg_home"
           cleanup_gpg() {
@@ -1048,6 +1056,7 @@ jobs:
           MAVEN_GPG_PASSPHRASE="$passphrase" python3 -IB scripts/package_signed_jars.py --version "$PROJECT_VERSION" \
             --signed "$RUNNER_TEMP/signed-jars" --pom pom.xml --target target --fingerprint "$fingerprint"
           unset passphrase
+          (cd target && sha256sum --strict -c <<<"$VERIFIED_JARS")
           bash scripts/verify_release_artifacts.sh --natives --verify-signatures
           python3 -B scripts/natives_jars.py verify target "pyloros-$PROJECT_VERSION" --core "$RUNNER_TEMP/core"
 
