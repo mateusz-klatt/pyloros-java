@@ -41,11 +41,13 @@ if not artifact_id or not version:
 
 target = repo / "target"
 base = f"{artifact_id}-{version}"
-jars = [
-    target / f"{base}.jar",
-    target / f"{base}-sources.jar",
-    target / f"{base}-javadoc.jar",
-]
+client = "ie/klatt/pyloros/RemoteClient"
+required_entries = {
+    target / f"{base}.jar": [f"{client}.class"],
+    target / f"{base}-sources.jar": [f"{client}.java"],
+    target / f"{base}-javadoc.jar": ["index.html", f"{client}.html"],
+}
+jars = list(required_entries)
 if with_natives:
     platforms = ("linux-x86_64", "linux-aarch64", "macos-aarch64", "macos-x86_64", "windows-x86_64")
     jars += [target / f"{base}-natives-{platform}.jar" for platform in platforms]
@@ -68,6 +70,8 @@ for jar_path in jars:
         names = zf.namelist()
         if not names:
             raise SystemExit(f"Release JAR has no entries: {jar_path}")
+        if len(names) != len(set(names)):
+            raise SystemExit(f"Duplicate entries in {jar_path.name}")
         for entry in names:
             if entry.startswith("/") or ".." in pathlib.PurePosixPath(entry).parts:
                 raise SystemExit(f"Unsafe path entry {entry!r} in {jar_path.name}")
@@ -77,6 +81,9 @@ for jar_path in jars:
                 or "Simulation" in entry
             ):
                 raise SystemExit(f"Example/simulation entry leaked into {jar_path.name}: {entry}")
+        for member in required_entries.get(jar_path, ()):
+            if member not in names or not zf.read(member).strip():
+                raise SystemExit(f"Missing or empty {member} in {jar_path.name}")
         for notice_member, expected_bytes in required_notices.items():
             if notice_member not in names:
                 raise SystemExit(f"{notice_member} missing from {jar_path.name}")

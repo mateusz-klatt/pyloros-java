@@ -185,7 +185,9 @@ builds the selected revision again and signs it with the release GPG key.
      `ref=<target SHA or tag>` and `dry_run=true` (default).
    - Confirm full tests, strict Javadoc (`-Xdoclint:all`), `META-INF/LICENSE`
      and `META-INF/NOTICE` checks across `.jar` / `-sources.jar` / `-javadoc.jar`,
-     absence of `examples/` classes, and local `gpg --verify` on all `.asc` files.
+     the `RemoteClient` class, source and API page in their respective JARs,
+     the Javadoc index, absence of `examples/` classes, and local `gpg --verify`
+     on all `.asc` files.
 
 2. **Prepare the release commit**
    - Bump `<version>` in `pom.xml` from `-SNAPSHOT` to the target semantic
