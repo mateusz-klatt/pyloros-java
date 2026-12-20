@@ -97,11 +97,9 @@ class CheckReleaseCiTest(unittest.TestCase):
                     else:
                         runs = state["runs"]
                     start = (page - 1) * per_page
-                    total_count = state.get("runs_total_count", len(runs))
-                    payload = {
-                        "total_count": total_count,
-                        "workflow_runs": runs[start : start + per_page],
-                    }
+                    payload = {"workflow_runs": runs[start : start + per_page]}
+                    if not state.get("omit_runs_total_count"):
+                        payload["total_count"] = state.get("runs_total_count", len(runs))
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(json.dumps(payload).encode("utf-8"))
@@ -113,11 +111,9 @@ class CheckReleaseCiTest(unittest.TestCase):
                     attempt = int(match.group(2))
                     jobs = state["jobs"].get((run_id, attempt), [])
                     start = (page - 1) * per_page
-                    total_count = state.get("jobs_total_count", len(jobs))
-                    payload = {
-                        "total_count": total_count,
-                        "jobs": jobs[start : start + per_page],
-                    }
+                    payload = {"jobs": jobs[start : start + per_page]}
+                    if not state.get("omit_jobs_total_count"):
+                        payload["total_count"] = state.get("jobs_total_count", len(jobs))
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(json.dumps(payload).encode("utf-8"))
@@ -313,13 +309,57 @@ class CheckReleaseCiTest(unittest.TestCase):
                 REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
             )
 
-        # Invalid total_count type (e.g. boolean) must fail closed.
+        # Invalid total_count type (boolean, null, or omitted) must fail closed.
         state["runs_total_count"] = True
         with self.assertRaisesRegex(ValueError, "invalid total_count"):
             crc.verify_release_ci(
                 REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
             )
+        state["runs_total_count"] = None
+        with self.assertRaisesRegex(ValueError, "invalid total_count"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
         del state["runs_total_count"]
+        state["omit_runs_total_count"] = True
+        with self.assertRaisesRegex(ValueError, "invalid total_count"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+        del state["omit_runs_total_count"]
+
+        # Contradictory total_count (0 claimed while 4 jobs returned) must fail closed.
+        state["jobs_total_count"] = 0
+        with self.assertRaisesRegex(ValueError, "Contradictory GitHub API response"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+        del state["jobs_total_count"]
+
+        # Undercount on a full page (claims 100 while page 2 has item 101) must fail closed.
+        other_sha = "0" * 40
+        undercount_runs = [_make_run(i, i, head_sha=other_sha) for i in range(1, 100)]
+        undercount_runs.append(_make_run(601, 61, head_sha=COMMIT_SHA, conclusion="success"))
+        undercount_runs.append(_make_run(699, 699, head_sha=COMMIT_SHA, conclusion="failure"))
+        state["runs"] = undercount_runs
+        state["runs_total_count"] = 100
+        with self.assertRaisesRegex(ValueError, "Contradictory GitHub API response"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+        del state["runs_total_count"]
+
+        # Malformed newer failed run missing identity fields must fail closed instead of being dropped.
+        for missing_field in ("path", "head_sha", "head_branch", "event"):
+            malformed = _make_run(605, 65, conclusion="failure")
+            del malformed[missing_field]
+            state["runs"] = [_make_run(601, 61, conclusion="success"), malformed]
+            with self.subTest(missing_field=missing_field), self.assertRaisesRegex(
+                ValueError, f"Invalid CI run field '{missing_field}'"
+            ):
+                crc.verify_release_ci(
+                    REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+                )
 
         # Newer failed run missing run_number must not default to 0 and lose to an older green run.
         malformed_failed = _make_run(602, 62, conclusion="failure")

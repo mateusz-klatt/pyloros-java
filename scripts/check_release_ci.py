@@ -99,6 +99,13 @@ def _require_positive_int(obj: dict, key: str, context: str) -> int:
     return value
 
 
+def _require_non_empty_str(obj: dict, key: str, context: str) -> str:
+    value = obj.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Invalid {context} field {key!r}: {value!r}")
+    return value
+
+
 def _paginate(
     api_base: str,
     path: str,
@@ -107,6 +114,7 @@ def _paginate(
     query: dict[str, str] | None = None,
 ) -> list[dict]:
     items: list[dict] = []
+    expected_total: int | None = None
     base = api_base.rstrip("/")
     for page in range(1, MAX_PAGES + 1):
         params = dict(query or {})
@@ -118,17 +126,27 @@ def _paginate(
         if not isinstance(batch, list):
             raise ValueError(f"GitHub API payload missing list field {list_key!r}")
         total = payload.get("total_count")
-        if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total < 0):
+        if isinstance(total, bool) or not isinstance(total, int) or total < 0:
             raise ValueError(f"GitHub API payload has invalid total_count for {path}: {total!r}")
+        if expected_total is None:
+            expected_total = total
+        elif total != expected_total:
+            raise ValueError(
+                f"Inconsistent GitHub API total_count for {path}: "
+                f"page 1 reported {expected_total}, page {page} reported {total}"
+            )
         items.extend(batch)
+        if len(items) > total:
+            raise ValueError(
+                f"Contradictory GitHub API response for {path}: "
+                f"total_count={total}, received {len(items)} items"
+            )
         if len(batch) < PER_PAGE:
-            if total is not None and len(items) < total:
+            if len(items) != total:
                 raise ValueError(
                     f"Incomplete GitHub API response for {path}: "
                     f"expected {total} items, received {len(items)}"
                 )
-            return items
-        if total is not None and len(items) >= total:
             return items
     raise ValueError(f"GitHub API pagination exceeded {MAX_PAGES} pages for {path}")
 
@@ -201,28 +219,30 @@ def _fetch_latest_green_run(
         token,
         query={"head_sha": commit_sha, "branch": branch, "event": "push"},
     )
-    matching = [
-        run
-        for run in runs
-        if run.get("head_sha") == commit_sha
-        and run.get("head_branch") == branch
-        and run.get("event") == "push"
-        and _matches_workflow_path(run.get("path"), workflow_path)
-    ]
-    if not matching:
-        raise ValueError(
-            f"No push CI workflow run ({workflow_path}) found on {branch} for commit {commit_sha}. "
-            "Wait for CI on master to complete before dispatching a release."
-        )
-
     validated_runs: list[tuple[tuple[int, int, int], dict]] = []
-    for run in matching:
+    for run in runs:
         if not isinstance(run, dict):
             raise ValueError("Invalid CI run entry in GitHub API response")
         run_id = _require_positive_int(run, "id", "CI run")
         run_number = _require_positive_int(run, "run_number", "CI run")
         run_attempt = _require_positive_int(run, "run_attempt", "CI run")
-        validated_runs.append(((run_number, run_id, run_attempt), run))
+        head_sha = _require_non_empty_str(run, "head_sha", "CI run")
+        head_branch = _require_non_empty_str(run, "head_branch", "CI run")
+        event = _require_non_empty_str(run, "event", "CI run")
+        path = _require_non_empty_str(run, "path", "CI run")
+        if (
+            head_sha == commit_sha
+            and head_branch == branch
+            and event == "push"
+            and _matches_workflow_path(path, workflow_path)
+        ):
+            validated_runs.append(((run_number, run_id, run_attempt), run))
+
+    if not validated_runs:
+        raise ValueError(
+            f"No push CI workflow run ({workflow_path}) found on {branch} for commit {commit_sha}. "
+            "Wait for CI on master to complete before dispatching a release."
+        )
 
     (run_number, run_id, run_attempt), latest = max(validated_runs, key=lambda item: item[0])
 
