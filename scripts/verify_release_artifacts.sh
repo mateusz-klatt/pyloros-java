@@ -21,7 +21,7 @@ done
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
-python3 - "$repo_root" "$verify_signatures" "$natives" <<'PY'
+python3 -IB - "$repo_root" "$verify_signatures" "$natives" <<'PY'
 import pathlib
 import subprocess
 import sys
@@ -29,6 +29,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 repo = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(repo / "scripts"))
+from natives_jars import check_metadata
+
 verify_sigs = sys.argv[2] == "1"
 with_natives = sys.argv[3] == "1"
 
@@ -63,6 +66,7 @@ third_party = repo / "THIRD_PARTY_NOTICES.md"
 if third_party.is_file():
     required_notices["META-INF/THIRD_PARTY_NOTICES.md"] = third_party.read_bytes()
 
+signature_states = set()
 for jar_path in jars:
     if not jar_path.is_file() or jar_path.stat().st_size == 0:
         raise SystemExit(f"Missing or empty release JAR: {jar_path}")
@@ -70,11 +74,11 @@ for jar_path in jars:
         names = zf.namelist()
         if not names:
             raise SystemExit(f"Release JAR has no entries: {jar_path}")
-        if len(names) != len(set(names)):
-            raise SystemExit(f"Duplicate entries in {jar_path.name}")
+        try:
+            signature_states.add(check_metadata(zf))
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
         for entry in names:
-            if entry.startswith("/") or ".." in pathlib.PurePosixPath(entry).parts:
-                raise SystemExit(f"Unsafe path entry {entry!r} in {jar_path.name}")
             if (
                 entry.startswith("ie/klatt/pyloros/example/")
                 or "Demo" in entry
@@ -90,6 +94,9 @@ for jar_path in jars:
             if zf.read(notice_member) != expected_bytes:
                 raise SystemExit(f"{notice_member} differs from repo file in {jar_path.name}")
     print(f"Verified JAR contents: {jar_path.name}")
+
+if len(signature_states) > 1:
+    raise SystemExit("Mixed signed and unsigned JARs")
 
 if verify_sigs:
     signed_files = [target / f"{base}.pom", *jars]

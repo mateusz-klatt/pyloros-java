@@ -9,9 +9,9 @@ deployment.
 
 | dry_run | reader_only | What runs | Protected environment |
 |---|---|---|---|
-| true | either | Loopback approval checks, disposable GPG signing and an artifact bundle | None |
+| true | either | Loopback approval checks, disposable JAR and GPG signing and an artifact bundle | None |
 | false | true | Loopback checks followed by one live token attempt, including for a SNAPSHOT | `hardware-test` |
-| false | false | Code signing of the bridges, then live token approval before GPG signing and Central upload | `release`, then `maven-central` |
+| false | false | Code signing of the bridges and JARs, then live token approval before GPG signing and Central upload | `release`, then `maven-central` |
 
 Both switches default to true. Use Actions → Release Maven Central → Run workflow.
 For a protected review rehearsal on `master`, also select `review_dry_run`.
@@ -43,7 +43,8 @@ macOS 15 or newer on both architectures.
 - Linux has no platform signature. The digests in the main JAR and the GPG
   signatures cover the Linux files.
 
-Both signing jobs wait for the same review, so they can be approved together.
+The two bridge jobs can be approved together. A third review in `release`
+covers the eight JARs after the signed bridges pass their platform tests.
 Do not start a live release while a release of pyloros or pyloros-dotnet is
 signing: all of them use one Certum account.
 
@@ -130,7 +131,8 @@ code is single-use.
 The client acknowledges output of the prompt. It cannot verify that
 the operator compared it. Token possession is verified for a fresh
 session. The token does not sign the Maven bundle or commit. The publishing job
-builds the selected revision again and signs it with the release GPG key.
+verifies the signed JARs before requesting approval. It then uses the release
+GPG key to sign those exact bytes and the POM, without running Maven again.
 
 ## One-time owner setup
 
@@ -178,6 +180,28 @@ builds the selected revision again and signs it with the release GPG key.
      `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_KEY`. Keep the Maven Central and GPG
      secrets in `maven-central`, so that no job can read both.
 
+## JAR signatures
+
+Starting with 1.3.1, the release workflow runs `jarsigner` on all eight JARs.
+The signer runs in a separate job with the pinned PKCS#11 provider and
+intermediate certificate. It requests a SHA-256 timestamp for each signature.
+Both the signer and the publishing job check the full set against the original
+unsigned payloads and verify the Certum leaf thumbprint pinned in
+`EXPECTED_WINDOWS_THUMBPRINT`. The POM receives only the detached signature.
+
+For an independent check, run the following commands on each downloaded JAR.
+
+```sh
+jarsigner -verify -strict -verbose -certs FILE.jar
+keytool -printcert -jarfile FILE.jar
+gpg --verify FILE.jar.asc FILE.jar
+```
+
+Check the certificate fingerprint and timestamp, then verify the GPG signing
+key against the published release key. A dry run of a release version uses
+a disposable, locally trusted test certificate without a timestamp. SNAPSHOT
+rehearsals check detached signatures only.
+
 ## Checking JAR signing separately
 
 The 1.3.0 JARs have detached OpenPGP signatures. The Windows DLLs and macOS
@@ -201,7 +225,7 @@ python3 -IB scripts/verify_jarsigner_pkcs11.py \
 Use the intermediate certificate for the signing identity. With `--jars`,
 the probe signs temporary copies and leaves the input files intact. It
 requires strict verification without warnings. It does not publish artifacts
-or change the release workflow. CI runs only the offline unit tests.
+or change the release workflow. CI uses disposable keys for its offline tests.
 
 ## Release checklist
 
@@ -237,8 +261,8 @@ or change the release workflow. CI runs only the offline unit tests.
      Sonatype Central Portal and click **Publish** once validation succeeds.
 
 4. **Publish the GitHub release**
-   - `Require physical token approval` builds and GPG-signs the Maven bundle once
-     (`-Dpyloros.central.skipUpload=true`), verifies that `central-bundle.zip`
+   - `Require physical token approval` adds detached signatures to the verified
+     JARs and the POM once, verifies that `central-bundle.zip`
      matches the signed files byte for byte, uploads the `maven-release-<version>-<run_id>`
      workflow artifact (`overwrite: false`, with `checksums.txt`) **before** contacting
      Sonatype Central Portal, submits that exact verified in-memory bundle once

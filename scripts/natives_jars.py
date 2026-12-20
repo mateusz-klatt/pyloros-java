@@ -10,6 +10,7 @@ Both commands need every platform. Run stage after signing: a signature changes 
 """
 
 import argparse
+import base64
 import hashlib
 from pathlib import Path
 import shutil
@@ -20,6 +21,14 @@ import zipfile
 PACKAGE = "ie/klatt/pyloros"
 DIGESTS = f"{PACKAGE}/natives.properties"
 THIRD_PARTY = "THIRD_PARTY_NOTICES.md"
+MANIFEST = "META-INF/MANIFEST.MF"
+SIGNATURE = "META-INF/PYLOROS.SF"
+BLOCK = "META-INF/PYLOROS.RSA"
+MAVEN = "META-INF/maven/ie.klatt.pyloros/pyloros/"
+METADATA = {
+    MANIFEST, SIGNATURE, BLOCK, "META-INF/LICENSE", "META-INF/NOTICE", f"META-INF/{THIRD_PARTY}",
+    MAVEN + "pom.xml", MAVEN + "pom.properties",
+}
 # Platform names match BundledNatives.platform.
 PLATFORMS = {
     "linux-x86_64": ("libpyloros.so", "libpyloros_jni.so"),
@@ -85,16 +94,43 @@ def stage(source: Path, output: Path, repo: Path) -> None:
         (output / path).write_bytes(data)
 
 
-def require_unique_entries(jar: zipfile.ZipFile) -> None:
-    """Two entries with one name could be read differently by Java and by this script."""
-    names = jar.namelist()
-    if len(names) != len(set(names)):
-        raise ValueError(f"Repeated entries in {Path(jar.filename or '').name}")
+def check_metadata(jar: zipfile.ZipFile) -> bool:
+    """Check the layout only. The signing step verifies the signature and the signer's identity."""
+    name = Path(jar.filename or "").name
+    names = set(jar.namelist())
+    if len(names) != len(jar.infolist()):
+        raise ValueError(f"Repeated entries in {name}")
+    for info in jar.infolist():
+        entry = info.filename
+        if (entry != info.orig_filename or "\\" in entry
+                or any(part in ("", ".", "..") for part in entry.removesuffix("/").split("/"))):
+            raise ValueError(f"Unsafe path entry {entry!r} in {name}")
+        if entry.upper().startswith("META-INF/") and entry not in METADATA:
+            if not (info.is_dir() and MAVEN.startswith(entry) and not info.file_size):
+                raise ValueError(f"Unexpected metadata {entry!r} in {name}")
+
+    if not names.intersection({SIGNATURE, BLOCK}):
+        return False
+    if not {MANIFEST, SIGNATURE, BLOCK} <= names or not jar.read(BLOCK).strip():
+        raise ValueError(f"Incomplete signature metadata in {name}")
+    manifest, signature = jar.read(MANIFEST), jar.read(SIGNATURE)
+    header = signature.replace(b"\r\n", b"\n").split(b"\n\n", 1)[0].splitlines()
+    digest = b"SHA-256-Digest-Manifest: " + base64.b64encode(hashlib.sha256(manifest).digest())
+    if (manifest.splitlines()[:1] != [b"Manifest-Version: 1.0"] or header[:1] != [b"Signature-Version: 1.0"]
+            or [line for line in header if line.startswith(b"SHA-256-Digest-Manifest:")] != [digest]):
+        raise ValueError(f"Invalid signature metadata in {name}")
+    # jarsigner folds long names across continuation lines. Every payload needs one section in each file.
+    payload = sorted(entry.encode() for entry in names - {MANIFEST, SIGNATURE, BLOCK} if not entry.endswith("/"))
+    for data in (manifest, signature):
+        lines = data.replace(b"\r\n", b"\n").replace(b"\n ", b"").splitlines()
+        if sorted(line[6:] for line in lines if line.startswith(b"Name: ")) != payload:
+            raise ValueError(f"Signature entries do not match the contents of {name}")
+    return True
 
 
 def verify(target: Path, name: str, repo: Path, core: Path | None = None) -> None:
     with zipfile.ZipFile(target / f"{name}.jar") as jar:
-        require_unique_entries(jar)
+        signed = check_metadata(jar)
         lines = jar.read(DIGESTS).decode("ascii").splitlines()
         if any(entry.startswith(f"{PACKAGE}/natives/") for entry in jar.namelist()):
             raise ValueError("The main JAR contains native libraries")
@@ -102,14 +138,13 @@ def verify(target: Path, name: str, repo: Path, core: Path | None = None) -> Non
     actual = {}
     for platform, libraries in PLATFORMS.items():
         with zipfile.ZipFile(target / f"{name}-natives-{platform}.jar") as jar:
-            require_unique_entries(jar)
+            if check_metadata(jar) != signed:
+                raise ValueError("Mixed signed and unsigned JARs")
             folder = f"{PACKAGE}/natives/{platform}/"
             entries = {entry for entry in jar.namelist() if not entry.endswith("/")}
             wanted = {folder + library for library in libraries}
             notices = {f"META-INF/{notice}" for notice in ("LICENSE", "NOTICE", THIRD_PARTY)}
-            # Maven adds the manifest and its own descriptor.
-            extra = {entry for entry in entries - wanted - notices
-                     if entry != "META-INF/MANIFEST.MF" and not entry.startswith("META-INF/maven/")}
+            extra = entries - wanted - METADATA
             if not wanted | notices <= entries or extra:
                 raise ValueError(f"Unexpected contents of the {platform} JAR: {sorted(entries)}")
             for notice in ("LICENSE", "NOTICE"):

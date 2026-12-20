@@ -1,3 +1,5 @@
+import base64
+import hashlib
 from pathlib import Path
 import struct
 import sys
@@ -33,6 +35,19 @@ def write_input(root: Path) -> None:
         for name in libraries:
             (folder / name).write_bytes(fake_library(platform, name))
         (folder / natives_jars.THIRD_PARTY).write_text("OpenSSL\n")
+
+
+def add_metadata(path: Path) -> None:
+    """Model the layout only. The cryptographic verifier uses real signed JARs."""
+    with zipfile.ZipFile(path, "a") as jar:
+        sections = b"".join(b"Name: " + name.encode() + b"\r\n\r\n"
+                            for name in jar.namelist() if not name.endswith("/"))
+        manifest = b"Manifest-Version: 1.0\r\n\r\n" + sections
+        digest = base64.b64encode(hashlib.sha256(manifest).digest())
+        jar.writestr(natives_jars.MANIFEST, manifest)
+        jar.writestr(natives_jars.SIGNATURE,
+                     b"Signature-Version: 1.0\r\nSHA-256-Digest-Manifest: " + digest + b"\r\n\r\n" + sections)
+        jar.writestr(natives_jars.BLOCK, b"opaque test block")
 
 
 class NativesJarsTest(unittest.TestCase):
@@ -79,6 +94,50 @@ class NativesJarsTest(unittest.TestCase):
         natives_jars.main(command)
         (core / "macos-aarch64" / "libpyloros.dylib").write_bytes(fake_library("macos-aarch64", "another"))
         self.assert_refused("macos-aarch64 JAR differs from the core release", lambda: natives_jars.main(command))
+
+    def test_signed_jars_still_require_the_exact_core(self):
+        self.stage()
+        self.pack()
+        for path in self.target.glob("*.jar"):
+            add_metadata(path)
+        command = ["verify", str(self.target), NAME, "--core", str(self.input)]
+        natives_jars.main(command)
+        (self.input / "linux-aarch64/libpyloros.so").write_bytes(b"changed")
+        self.assert_refused("differs from the core release", lambda: natives_jars.main(command))
+
+    def test_refuses_partial_mixed_or_malformed_signatures(self):
+        self.stage()
+        path = self.target / f"{NAME}.jar"
+        self.pack()
+        add_metadata(path)
+        self.assert_refused("Mixed signed and unsigned", self.verify)
+        with zipfile.ZipFile(path, "a") as jar:
+            jar.writestr("unlisted.class", b"x")
+        self.assert_refused("Signature entries do not match", self.verify)
+        for entries in (
+            {natives_jars.SIGNATURE: b"alone"},
+            {natives_jars.BLOCK: b"alone"},
+            {natives_jars.SIGNATURE: b"invalid", natives_jars.BLOCK: b"rsa"},
+            {natives_jars.SIGNATURE: b"sf", natives_jars.BLOCK: b""},
+        ):
+            with self.subTest(entries=entries):
+                self.pack()
+                with zipfile.ZipFile(path, "a") as jar:
+                    jar.writestr(natives_jars.MANIFEST, b"Manifest-Version: 1.0\r\n\r\n")
+                    for entry, content in entries.items():
+                        jar.writestr(entry, content)
+                self.assert_refused("signature metadata", self.verify)
+
+    def test_refuses_other_metadata_even_in_maven_directory(self):
+        self.stage()
+        for entry in ("META-INF/OTHER.SF", "META-INF/PYLOROS.DSA", "meta-inf/PYLOROS.RSA",
+                      "META-INF/PYLOROS.SF/", "META-INF/maven/extra.dll", "META-INF/SIG-OTHER"):
+            with self.subTest(entry=entry):
+                self.pack()
+                path = self.target / f"{NAME}-natives-windows-x86_64.jar"
+                with zipfile.ZipFile(path, "a") as jar:
+                    jar.writestr(entry, b"extra")
+                self.assert_refused("Unexpected metadata", self.verify)
 
     def test_refuses_missing_platform_and_extra_file(self):
         extra = self.input / "linux-x86_64" / "notes.txt"

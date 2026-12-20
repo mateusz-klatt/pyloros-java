@@ -185,10 +185,13 @@ def _run_tool(
     *,
     env: dict[str, str],
     timeout: int,
+    disposable_signer: bool = False,
 ) -> str:
+    # The JVM can resolve user.home from the OS account instead of HOME.
+    home = ["-J-Duser.home=" + env["HOME"]] if env.get("HOME") else []
     try:
         result = subprocess.run(
-            [cmd[0], *JDK_LOCALE, *cmd[1:]],
+            [cmd[0], *JDK_LOCALE, *home, *cmd[1:]],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -202,7 +205,12 @@ def _run_tool(
     # Provider diagnostics may contain account data. Never copy them into the error message.
     if result.returncode != 0:
         raise ValueError(f"{tool_name} exited with code {result.returncode}")
-    if WARNING_RE.search(result.stdout) or WARNING_RE.search(result.stderr):
+    # Offline rehearsals sign with a disposable self-signed certificate. Only the
+    # expected signing diagnostic is permitted, never a verification warning.
+    expected = disposable_signer and re.fullmatch(
+        r"jar signed\.\s+Warning:\s+The signer's certificate is self-signed\.\s*", result.stdout
+    )
+    if (WARNING_RE.search(result.stdout) and not expected) or WARNING_RE.search(result.stderr):
         raise ValueError(f"{tool_name} emitted warnings")
     return result.stdout
 
