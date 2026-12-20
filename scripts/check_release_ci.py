@@ -28,7 +28,7 @@ WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]+\.ya?ml$")
 HTTP_TIMEOUT_SECONDS = 30
 PER_PAGE = 100
 MAX_PAGES = 20
-MAX_ATTEMPTS = 20
+MAX_ATTEMPTS = 60
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 USER_AGENT = "pyloros-java-release-ci-gate"
 
@@ -92,6 +92,13 @@ def _github_get_json(url: str, token: str, *, timeout: int = HTTP_TIMEOUT_SECOND
     return payload
 
 
+def _require_positive_int(obj: dict, key: str, context: str) -> int:
+    value = obj.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"Invalid {context} field {key!r}: {value!r}")
+    return value
+
+
 def _paginate(
     api_base: str,
     path: str,
@@ -110,9 +117,18 @@ def _paginate(
         batch = payload.get(list_key)
         if not isinstance(batch, list):
             raise ValueError(f"GitHub API payload missing list field {list_key!r}")
-        items.extend(batch)
         total = payload.get("total_count")
-        if len(batch) < PER_PAGE or (isinstance(total, int) and len(items) >= total):
+        if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total < 0):
+            raise ValueError(f"GitHub API payload has invalid total_count for {path}: {total!r}")
+        items.extend(batch)
+        if len(batch) < PER_PAGE:
+            if total is not None and len(items) < total:
+                raise ValueError(
+                    f"Incomplete GitHub API response for {path}: "
+                    f"expected {total} items, received {len(items)}"
+                )
+            return items
+        if total is not None and len(items) >= total:
             return items
     raise ValueError(f"GitHub API pagination exceeded {MAX_PAGES} pages for {path}")
 
@@ -138,6 +154,9 @@ def _verify_attempt_jobs(
     latest: dict[str, tuple[str, str]] = {}
     problems: list[str] = []
     for attempt, jobs in attempt_jobs_list:
+        if not jobs:
+            problems.append(f"attempt {attempt}: reported no jobs")
+            continue
         seen_in_attempt: set[str] = set()
         for job in jobs:
             name = str(job.get("name", ""))
@@ -196,19 +215,16 @@ def _fetch_latest_green_run(
             "Wait for CI on master to complete before dispatching a release."
         )
 
-    latest = max(
-        matching,
-        key=lambda run: (
-            int(run.get("run_number", 0)),
-            int(run.get("id", 0)),
-            int(run.get("run_attempt", 1)),
-        ),
-    )
-    run_id = int(latest["id"])
-    run_number = int(latest.get("run_number", 0))
-    run_attempt = int(latest.get("run_attempt", 1))
-    if run_id <= 0 or run_attempt <= 0:
-        raise ValueError(f"Invalid CI run metadata (id={run_id}, attempt={run_attempt})")
+    validated_runs: list[tuple[tuple[int, int, int], dict]] = []
+    for run in matching:
+        if not isinstance(run, dict):
+            raise ValueError("Invalid CI run entry in GitHub API response")
+        run_id = _require_positive_int(run, "id", "CI run")
+        run_number = _require_positive_int(run, "run_number", "CI run")
+        run_attempt = _require_positive_int(run, "run_attempt", "CI run")
+        validated_runs.append(((run_number, run_id, run_attempt), run))
+
+    (run_number, run_id, run_attempt), latest = max(validated_runs, key=lambda item: item[0])
 
     status = str(latest.get("status", ""))
     conclusion = str(latest.get("conclusion", ""))

@@ -97,8 +97,9 @@ class CheckReleaseCiTest(unittest.TestCase):
                     else:
                         runs = state["runs"]
                     start = (page - 1) * per_page
+                    total_count = state.get("runs_total_count", len(runs))
                     payload = {
-                        "total_count": len(runs),
+                        "total_count": total_count,
                         "workflow_runs": runs[start : start + per_page],
                     }
                     self.send_response(200)
@@ -112,8 +113,9 @@ class CheckReleaseCiTest(unittest.TestCase):
                     attempt = int(match.group(2))
                     jobs = state["jobs"].get((run_id, attempt), [])
                     start = (page - 1) * per_page
+                    total_count = state.get("jobs_total_count", len(jobs))
                     payload = {
-                        "total_count": len(jobs),
+                        "total_count": total_count,
                         "jobs": jobs[start : start + per_page],
                     }
                     self.send_response(200)
@@ -297,6 +299,72 @@ class CheckReleaseCiTest(unittest.TestCase):
             REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
         )
         self.assertEqual(result["run_id"], 500)
+
+    def test_rejects_incomplete_pages_missing_run_metadata_and_empty_attempts(self):
+        # Short page where total_count claims more items exist must fail closed.
+        state = {
+            "runs": [_make_run(601, 61)],
+            "runs_total_count": 2,
+            "jobs": {(601, 1): _green_jobs()},
+        }
+        stub = self._start_stub(state)
+        with self.assertRaisesRegex(ValueError, "Incomplete GitHub API response"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+
+        # Invalid total_count type (e.g. boolean) must fail closed.
+        state["runs_total_count"] = True
+        with self.assertRaisesRegex(ValueError, "invalid total_count"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+        del state["runs_total_count"]
+
+        # Newer failed run missing run_number must not default to 0 and lose to an older green run.
+        malformed_failed = _make_run(602, 62, conclusion="failure")
+        del malformed_failed["run_number"]
+        state["runs"] = [_make_run(601, 61, conclusion="success"), malformed_failed]
+        with self.assertRaisesRegex(ValueError, "Invalid CI run field 'run_number'"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+
+        # Missing run_attempt on a matching run must fail closed instead of defaulting to 1.
+        malformed_attempt = _make_run(603, 63, conclusion="success")
+        del malformed_attempt["run_attempt"]
+        state["runs"] = [malformed_attempt]
+        with self.assertRaisesRegex(ValueError, "Invalid CI run field 'run_attempt'"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+
+        # Empty jobs list on a later attempt must fail closed even when attempt 1 was green.
+        state["runs"] = [_make_run(604, 64, run_attempt=2, conclusion="success")]
+        state["jobs"] = {(604, 1): _green_jobs(), (604, 2): []}
+        with self.assertRaisesRegex(ValueError, "attempt 2: reported no jobs"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
+
+    def test_supports_github_50_reruns_and_enforces_attempt_cap(self):
+        # GitHub Actions allows up to 50 reruns (attempt 51); MAX_ATTEMPTS must allow it.
+        jobs = {(700, 1): _green_jobs()}
+        for attempt in range(2, 52):
+            jobs[(700, attempt)] = [{"name": "sonar", "status": "completed", "conclusion": "success"}]
+        state = {"runs": [_make_run(700, 70, run_attempt=51)], "jobs": jobs}
+        stub = self._start_stub(state)
+
+        result = crc.verify_release_ci(
+            REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+        )
+        self.assertEqual(result["run_attempt"], 51)
+
+        state["runs"] = [_make_run(701, 71, run_attempt=crc.MAX_ATTEMPTS + 1)]
+        with self.assertRaisesRegex(ValueError, "exceeds limit"):
+            crc.verify_release_ci(
+                REPO, COMMIT_SHA, api_base=stub.base_url, allow_custom_api_base=True
+            )
 
 
 if __name__ == "__main__":

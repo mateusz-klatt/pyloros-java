@@ -94,22 +94,42 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - name: Resolve exact commit SHA and Maven version
-        id: resolve
+      - name: Verify protected master ref and commit SHA
+        id: resolve-sha
         env:
           REQUESTED_REF: ${{ inputs.ref }}
           REQUIRE_MASTER: ${{ !inputs.dry_run || inputs.review_dry_run }}
-          PUBLISH: ${{ !inputs.dry_run && !inputs.reader_only }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
-          version="$(python3 -c 'import xml.etree.ElementTree as ET; r=ET.parse("pom.xml").getroot(); print(r.findtext("{http://maven.apache.org/POM/4.0.0}version") or "")')"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-SNAPSHOT)?$ ]]; then
-            echo "::error::Invalid project version"
-            exit 1
-          fi
           if [[ "$REQUIRE_MASTER" == true && ( "$GITHUB_REF" != refs/heads/master || "$GITHUB_REF_PROTECTED" != true || "$sha" != "$GITHUB_SHA" ) ]]; then
             echo "::error::Environment review requires the exact protected master dispatch commit"
+            exit 1
+          fi
+          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Require green CI on the exact release commit
+        if: ${{ !inputs.dry_run && !inputs.reader_only }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ steps.resolve-sha.outputs.commit_sha }}
+        run: |
+          python3 -I "$RUNNER_TEMP/check_release_ci.py" \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT_SHA" \
+            --branch master
+
+      - name: Resolve Maven version
+        id: resolve
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+          COMMIT_SHA: ${{ steps.resolve-sha.outputs.commit_sha }}
+          PUBLISH: ${{ !inputs.dry_run && !inputs.reader_only }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -I -c 'import xml.etree.ElementTree as ET; r=ET.parse("pom.xml").getroot(); print(r.findtext("{http://maven.apache.org/POM/4.0.0}version") or "")')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-SNAPSHOT)?$ ]]; then
+            echo "::error::Invalid project version"
             exit 1
           fi
           # Checked here too, so that no bridge is signed for a version that cannot be published.
@@ -117,20 +137,9 @@ jobs:
             echo "::error::Refusing to publish SNAPSHOT version ($version) to Maven Central"
             exit 1
           fi
-          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
           echo "project_version=$version" >> "$GITHUB_OUTPUT"
-          echo "Resolved ref $REQUESTED_REF -> $sha (version $version)"
-
-      - name: Require green CI on the exact release commit
-        if: ${{ !inputs.dry_run && !inputs.reader_only }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMIT_SHA: ${{ steps.resolve.outputs.commit_sha }}
-        run: |
-          python3 -I "$RUNNER_TEMP/check_release_ci.py" \
-            --repo "$GITHUB_REPOSITORY" \
-            --commit "$COMMIT_SHA" \
-            --branch master
+          echo "Resolved ref $REQUESTED_REF -> $COMMIT_SHA (version $version)"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -358,11 +367,33 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      actions: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       macos-aarch64: ${{ steps.sign.outputs.macos-aarch64 }}
       macos-x86_64: ${{ steps.sign.outputs.macos-x86_64 }}
     steps:
+      - name: Stage release CI verifier from workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-ci-gate
+          sparse-checkout: scripts/check_release_ci.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Re-verify green CI on the exact release commit before signing
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ needs.build-and-verify.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          python3 -I .release-ci-gate/scripts/check_release_ci.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT_SHA" \
+            --branch master
+          rm -rf .release-ci-gate
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-bridge-macos-aarch64
@@ -478,6 +509,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.sign.outputs.sha256 }}
@@ -486,6 +518,16 @@ jobs:
         with:
           ref: ${{ needs.build-and-verify.outputs.commit_sha }}
           persist-credentials: false
+
+      - name: Re-verify green CI on the exact release commit before signing
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ needs.build-and-verify.outputs.commit_sha }}
+        run: |
+          python3 -I scripts/check_release_ci.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT_SHA" \
+            --branch master
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -719,6 +761,17 @@ jobs:
         with:
           ref: ${{ needs.build-and-verify.outputs.commit_sha }}
           persist-credentials: false
+
+      - name: Re-verify green CI on the exact release commit before approval and upload
+        if: ${{ !inputs.reader_only }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ needs.build-and-verify.outputs.commit_sha }}
+        run: |
+          python3 -I scripts/check_release_ci.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT_SHA" \
+            --branch master
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
