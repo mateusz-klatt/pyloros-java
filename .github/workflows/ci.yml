@@ -136,6 +136,7 @@ jobs:
           python3 -B scripts/test_draft_github_release.py
           python3 -B scripts/test_upload_central_bundle.py
           python3 -B scripts/test_check_release_ci.py
+          python3 -IB scripts/test_verify_jarsigner_pkcs11.py
           input="$RUNNER_TEMP/natives-input"
           PYTHONPATH=scripts python3 -B -c 'import pathlib, sys, test_natives_jars; test_natives_jars.write_input(pathlib.Path(sys.argv[1]))' "$input"
           python3 -B scripts/natives_jars.py stage "$input" build/natives
