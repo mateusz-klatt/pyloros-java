@@ -51,6 +51,8 @@ if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
         echo '| Loopback reader | Release decision |'
         echo '|---|---|'
         echo '| Valid PIV P-256 proof after prompt | Verified |'
+        echo '| PIV proof with EMV selected | Blocked |'
+        echo '| Missing, duplicate or invalid EMV keys | Blocked before approval |'
         echo '| Operator rejection or untrusted signature | Blocked |'
         echo '| Timeout or local cancellation | Blocked |'
         echo '| Library or JNI checksum mismatch | Blocked before load |'

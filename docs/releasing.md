@@ -62,12 +62,30 @@ Never upload the CA signing key or the proxy's private key.
 | Environment setting | Value |
 |---|---|
 | Secrets `PYLOROS_CA_CERT_PEM`, `PYLOROS_CLIENT_CERT_PEM`, `PYLOROS_CLIENT_KEY_PEM` | PEM trust anchor, enrolled client certificate and matching private key |
-| Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted PIV P-256 public key of the release operator |
-| Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEY_PEM` | Card public key for `token_profile=mastercard-cda`. Leave unset to allow PIV only. |
+| Secret `PYLOROS_PIV_PUBLIC_KEY_PEM` | Trusted operator key for the default `token_profile=piv-p256` |
+| Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEY_PEM` | Single enrolled card key for `token_profile=mastercard-cda` |
+| Optional secret `PYLOROS_MASTERCARD_PUBLIC_KEYS_PEM` | Enrolled Mastercard CDA card keys, required for `token_profile=emv` |
+| Optional secret `PYLOROS_VISA_PUBLIC_KEYS_PEM` | Enrolled Visa fDDA card keys, required for `token_profile=emv` |
 | Secret `PYLOROS_SERVER_DNS` | Proxy certificate DNS SAN |
 | Optional variable `PYLOROS_PORT` | Port for the Host header (default 8443) |
 | Optional secret `PYLOROS_TUNNEL_HOST` | Cloudflare Tunnel TCP hostname. Otherwise the runner connects directly to the configured server. |
 | Optional secrets `TUNNEL_SERVICE_TOKEN_ID`, `TUNNEL_SERVICE_TOKEN_SECRET` | Cloudflare Access service token. Set both when the route has an Access application, or neither on a raw TCP route. A partial pair is rejected. |
+
+For PIV-only releases leave all three card secrets unset. To accept any one of
+your enrolled cards, select `emv` explicitly for that run. Each plural secret
+must contain at least one RSA SubjectPublicKeyInfo public key from a trusted
+card enrollment. Include each complete `-----BEGIN PUBLIC KEY-----` through
+`-----END PUBLIC KEY-----` block with a single LF or CRLF between blocks.
+Use card keys only. Keep CA keys, certificates, private keys, card numbers and
+other identifying information out of these bundles. The gate rejects malformed
+keys, duplicate keys within or across networks, and totals above 16 keys.
+
+The `emv` mode uses only the two plural secrets. It checks the returned key
+index and profile against the exact registry sent to the verifier. A PIV
+proof cannot approve this mode. Neither of the single-key modes reads the
+bundles. Test the registry in `hardware-test` using `reader_only=true`
+and `dry_run=false` before updating `maven-central`. Remove lost or revoked
+keys from each environment, including any matching single-key secret.
 
 Pyloros still enforces mTLS, the configured server identity, the client certificate
 allowlist and a verified token proof on every route. The reader check never
@@ -92,11 +110,12 @@ the token when the code, operation and commit all match a run you approved.
    comparison code in the hardware step log. Compare the code against Pyloros Tray before presenting
    your token. If anything differs, reject the request. An early proof, a
    display failure, cancellation or expiry blocks upload. PIV is the default.
-   `token_profile=mastercard-cda` is an explicit owner opt-in: a Mastercard CDA
-   proof binds only 4 challenge bytes, so an earlier signature from the same card
-   can verify again (see SECURITY.md in the core repository). The workflow has no
-   password or failed-attempt lockout, so the protected environment review is the
-   primary control for that profile.
+   Both `mastercard-cda` and `emv` require explicit opt-in for each run.
+   Mastercard CDA and Visa fDDA bind only 4 challenge bytes. An earlier
+   signature from the same card can verify again if those bytes match
+   (see [core SECURITY.md](https://github.com/mateusz-klatt/pyloros/blob/master/SECURITY.md#known-limitations)).
+   The workflow has no account password or failed-attempt lockout, so the
+   **protected environment review is the primary control** for both modes.
 
 ### What the approval looks like
 
