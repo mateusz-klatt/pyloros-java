@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: b4c5e47db9956a4c9c0104f45cb5efed13af8325eba640513642b6c0fd475d22 # v1.3.0
+          ref: 9de77c90949a6b1a8cd4c5a532ec02e8f47c26ab7fda8e4fade84f0828683d2e # v1.3.2
           path: build/core-source
           persist-credentials: false
 
@@ -98,6 +98,13 @@ jobs:
       - name: Run real-library tests and the standalone demo
         if: runner.os == 'Linux'
         run: bash scripts/test_demo.sh
+
+      - name: Check release key selection and loopback approval
+        if: runner.os == 'Linux'
+        run: |
+          python3 -IB scripts/test_release_gate.py
+          version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
+          PROJECT_VERSION="$version" bash scripts/prepare_maven_gate.sh smoke
 
       - name: Verify release profile packaging (sources, javadoc -Xdoclint:all, ephemeral GPG)
         if: runner.os == 'Linux'

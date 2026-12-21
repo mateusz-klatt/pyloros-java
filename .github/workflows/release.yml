@@ -24,13 +24,14 @@ on:
         default: true
         type: boolean
       token_profile:
-        description: Hardware token for approval (Mastercard CDA binds only 4 challenge bytes, see SECURITY.md in mateusz-klatt/pyloros)
+        description: Approval profile (EMV binds only 4 challenge bytes. Protected review is the primary control.)
         required: true
         default: piv-p256
         type: choice
         options:
           - piv-p256
           - mastercard-cda
+          - emv
       auto_publish:
         description: Auto-publish after Sonatype Central Portal validation (ignored when dry_run=true)
         required: true
@@ -159,7 +160,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: b4c5e47db9956a4c9c0104f45cb5efed13af8325eba640513642b6c0fd475d22 # v1.3.0
+          ref: 9de77c90949a6b1a8cd4c5a532ec02e8f47c26ab7fda8e4fade84f0828683d2e # v1.3.2
           path: build/core-source
           persist-credentials: false
 
@@ -950,7 +951,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: b4c5e47db9956a4c9c0104f45cb5efed13af8325eba640513642b6c0fd475d22 # v1.3.0
+          ref: 9de77c90949a6b1a8cd4c5a532ec02e8f47c26ab7fda8e4fade84f0828683d2e # v1.3.2
           path: build/core-source
           persist-credentials: false
 
@@ -1018,8 +1019,10 @@ jobs:
           PYLOROS_CA_CERT_PEM: ${{ secrets.PYLOROS_CA_CERT_PEM }}
           PYLOROS_CLIENT_CERT_PEM: ${{ secrets.PYLOROS_CLIENT_CERT_PEM }}
           PYLOROS_CLIENT_KEY_PEM: ${{ secrets.PYLOROS_CLIENT_KEY_PEM }}
-          PYLOROS_PIV_PUBLIC_KEY_PEM: ${{ secrets.PYLOROS_PIV_PUBLIC_KEY_PEM }}
-          PYLOROS_MASTERCARD_PUBLIC_KEY_PEM: ${{ secrets.PYLOROS_MASTERCARD_PUBLIC_KEY_PEM }}
+          PYLOROS_PIV_PUBLIC_KEY_PEM: ${{ inputs.token_profile == 'piv-p256' && secrets.PYLOROS_PIV_PUBLIC_KEY_PEM || '' }}
+          PYLOROS_MASTERCARD_PUBLIC_KEY_PEM: ${{ inputs.token_profile == 'mastercard-cda' && secrets.PYLOROS_MASTERCARD_PUBLIC_KEY_PEM || '' }}
+          PYLOROS_MASTERCARD_PUBLIC_KEYS_PEM: ${{ inputs.token_profile == 'emv' && secrets.PYLOROS_MASTERCARD_PUBLIC_KEYS_PEM || '' }}
+          PYLOROS_VISA_PUBLIC_KEYS_PEM: ${{ inputs.token_profile == 'emv' && secrets.PYLOROS_VISA_PUBLIC_KEYS_PEM || '' }}
         run: |
           trap 'rm -rf -- "$GATE_DIR"' EXIT
           bash scripts/approve_maven_release.sh

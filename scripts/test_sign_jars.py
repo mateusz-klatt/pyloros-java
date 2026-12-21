@@ -14,7 +14,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sign_jars as sj
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 LEAF = b"synthetic leaf"
 PEM = ssl.DER_cert_to_PEM_cert(LEAF)
 THUMBPRINT = hashlib.sha1(LEAF).hexdigest()
