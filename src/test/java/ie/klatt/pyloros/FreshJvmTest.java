@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -100,10 +99,12 @@ class FreshJvmTest {
     }
 
     @Test
-    @EnabledOnOs(OS.LINUX) // where the name inside the library counts, not the name of the file
+    @DisabledOnOs(OS.WINDOWS)
     void refusesToUseAnotherFileFromTheSameDirectory() throws Exception {
+        // The system compares the name inside the library, not the name of the file.
         Path library = TestNatives.library();
-        Path old = Files.copy(library, library.resolveSibling("libpyloros-old.so"));
+        Path old = Files.copy(library, library.resolveSibling("old-" + library.getFileName()),
+                StandardCopyOption.REPLACE_EXISTING);
         try {
             assertEquals("probe ok", run("another-library-first", null, old.toString()));
         } finally {

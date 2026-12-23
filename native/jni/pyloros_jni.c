@@ -15,7 +15,7 @@
  *    the file next to this bridge, because Java checked the digest of that one.
  */
 #ifndef _WIN32
-# define _GNU_SOURCE /* dladdr */
+# define _GNU_SOURCE /* dladdr, RTLD_NOLOAD */
 #endif
 #include <jni.h>
 #include <pyloros/pyloros.h>
@@ -23,8 +23,9 @@
 # include "pyloros_win_loader.h"
 #else
 # include <dlfcn.h>
+# include <libgen.h>
 # include <limits.h>
-# include <sys/stat.h>
+# include <stdio.h>
 #endif
 
 #include <stdint.h>
@@ -392,32 +393,28 @@ static const JNINativeMethod methods[] = {
 # endif
 
 /* If the process has already loaded another libpyloros, the system gives the bridge that one.
- * It looks up all functions together when it loads the bridge (-z now on Linux), so one is enough. */
+ * It looks up all functions together when it loads the bridge (-z now on Linux), so one is enough.
+ * This does not notice a foreign library that has other functions of libpyloros, but not this one. */
 static int library_is_next_to_bridge(void)
 {
     uint32_t (*function)(void) = pyloros_abi_version;
-    const void *address;
-    _Static_assert(sizeof address == sizeof function, "function pointers must fit");
-    memcpy(&address, &function, sizeof address);
+    const void *used;
+    _Static_assert(sizeof used == sizeof function, "function pointers must fit");
+    memcpy(&used, &function, sizeof used);
 
-    Dl_info library;
     Dl_info bridge;
-    if (dladdr(address, &library) == 0 || dladdr(methods, &bridge) == 0)
-        return 0;
-    const char *bridge_name = strrchr(bridge.dli_fname, '/');
-    if (bridge_name == NULL)
-        return 0;
-    size_t length = (size_t)(bridge_name - bridge.dli_fname) + 1;
-    char expected[PATH_MAX];
-    if (length + sizeof LIBRARY_FILE > sizeof expected)
-        return 0;
-    memcpy(expected, bridge.dli_fname, length);
-    memcpy(expected + length, LIBRARY_FILE, sizeof LIBRARY_FILE);
+    char bridge_path[PATH_MAX] = "";
+    if (dladdr(methods, &bridge) != 0)
+        snprintf(bridge_path, sizeof bridge_path, "%s", bridge.dli_fname);
+    char path[sizeof bridge_path + sizeof LIBRARY_FILE];
+    snprintf(path, sizeof path, "%s/" LIBRARY_FILE, dirname(bridge_path));
 
-    struct stat used;
-    struct stat checked;
-    return stat(library.dli_fname, &used) == 0 && stat(expected, &checked) == 0 &&
-           used.st_dev == checked.st_dev && used.st_ino == checked.st_ino;
+    /* RTLD_NOLOAD only finds a library that is loaded already. Java has just loaded this one. */
+    void *checked = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+    int same = checked != NULL && dlsym(checked, "pyloros_abi_version") == used;
+    if (checked != NULL)
+        dlclose(checked);
+    return same;
 }
 #endif
 
