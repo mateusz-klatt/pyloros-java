@@ -21,8 +21,9 @@ with other files fails.
 
 ## On Linux and macOS
 
-- Both files are regular files. Neither they nor their directory are links, and on Linux
-  the directories above may not be links either.
+- Both files are regular files. Neither they nor their directory are links. On Linux the
+  directories above may not be links either. On macOS they may, for example `/var`. Then
+  the real directories have to pass as well, and the files are loaded from there.
 - They, their directory and every directory above it belong to `root` or to the current
   account, and neither the group nor others may write to them. This is why a shared
   directory such as `/tmp` is refused.

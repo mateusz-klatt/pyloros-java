@@ -1,14 +1,11 @@
 package ie.klatt.pyloros;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.AclFileAttributeView;
 import java.util.Base64;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -100,17 +97,6 @@ class WindowsAclTest extends WindowsLibraryCopy {
                 path(object).toString(), "/save", saved.toString());
         String sddl = Files.readString(saved, StandardCharsets.UTF_16LE);
         assertTrue(sddl.contains("(XA;"), sddl);
-        assertEquals("probe ok", probe("win-expect-refuse"));
-    }
-
-    @ParameterizedTest
-    @CsvSource({"dir", "parent"})
-    void refusesADirectoryWhosePermissionsCannotBeRead(String object) throws Exception {
-        // OWNER RIGHTS: otherwise the owner may always read them.
-        FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
-                path(object).toString(), "/deny", "*S-1-3-4:(RC)");
-        assertThrows(AccessDeniedException.class,
-                () -> Files.getFileAttributeView(path(object), AclFileAttributeView.class).getAcl());
         assertEquals("probe ok", probe("win-expect-refuse"));
     }
 

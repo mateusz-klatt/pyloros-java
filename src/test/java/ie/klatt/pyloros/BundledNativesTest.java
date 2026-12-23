@@ -184,6 +184,23 @@ class BundledNativesTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    void checksTheDirectoriesBehindALink() throws Exception {
+        Path open = Files.createDirectory(scratch.resolve("open"));
+        Path libraries = Files.createDirectory(open.resolve("libraries"));
+        Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwx------"));
+        Files.setPosixFilePermissions(libraries, PosixFilePermissions.fromString("rwx------"));
+        Path behindLink = Files.createSymbolicLink(scratch.resolve("link"), open).resolve("libraries");
+        if (OS.MAC.isCurrentOs()) {
+            // Linux refuses every link: by its permissions, everybody may write to it.
+            NativeLibraries.checkBundleDirectory(behindLink, false, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS);
+        }
+        Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertThrows(SecurityException.class, () -> NativeLibraries.checkBundleDirectory(
+                behindLink, false, NativeLibraries.DEFAULT_WINDOWS_DIR_OPS));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
     void checksPreExistingBundleSubdirectoryBeforeWriting() throws Exception {
         Map<String, byte[]> resources = linuxBundle(LIBRARY);
         BundledNatives first = NativeLibraries.extractBundled(
