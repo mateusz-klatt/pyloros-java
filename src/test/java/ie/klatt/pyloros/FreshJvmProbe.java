@@ -66,7 +66,7 @@ public final class FreshJvmProbe {
                 // The same functions under the same name, but from a file whose digest nobody checked.
                 System.load(args[1]);
                 requireMessage(expect(UnsatisfiedLinkError.class, "load after another libpyloros",
-                        TestNatives::load), "another libpyloros is already loaded");
+                        TestNatives::load), "next to the bridge; it may have loaded another one before");
                 expect(IllegalStateException.class, "open after the refusal",
                         () -> RemoteClient.open(mockConfig));
                 System.out.println("probe ok");

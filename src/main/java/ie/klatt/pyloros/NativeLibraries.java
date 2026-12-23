@@ -34,9 +34,9 @@ import java.util.function.Function;
  * Loads libpyloros and the JNI bridge from one protected directory, after
  * checking each file's SHA-256.
  *
- * <p>On POSIX, libpyloros is loaded first by full path, then the bridge, which
- * finds it through its rpath ({@code $ORIGIN} / {@code @loader_path}) and
- * checks the ABI in {@code JNI_OnLoad}.
+ * <p>On POSIX, libpyloros is loaded first by full path, then the bridge. The
+ * system gives the bridge a libpyloros by name, so {@code JNI_OnLoad} checks
+ * that it is the file next to the bridge, and then checks the ABI.
  *
  * <p>On Windows, both DLLs must reside in one protected directory on a directly
  * mounted local disk. The bridge imports only Windows system DLLs (never

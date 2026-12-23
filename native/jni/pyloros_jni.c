@@ -23,6 +23,8 @@
 # include "pyloros_win_loader.h"
 #else
 # include <dlfcn.h>
+# include <limits.h>
+# include <sys/stat.h>
 #endif
 
 #include <stdint.h>
@@ -383,7 +385,14 @@ static const JNINativeMethod methods[] = {
 };
 
 #ifndef _WIN32
-/* If the process has already loaded another libpyloros, the system gives the bridge that one. */
+# ifdef __APPLE__
+#  define LIBRARY_FILE "libpyloros.dylib"
+# else
+#  define LIBRARY_FILE "libpyloros.so"
+# endif
+
+/* If the process has already loaded another libpyloros, the system gives the bridge that one.
+ * It looks up all functions together when it loads the bridge (-z now on Linux), so one is enough. */
 static int library_is_next_to_bridge(void)
 {
     uint32_t (*function)(void) = pyloros_abi_version;
@@ -395,13 +404,20 @@ static int library_is_next_to_bridge(void)
     Dl_info bridge;
     if (dladdr(address, &library) == 0 || dladdr(methods, &bridge) == 0)
         return 0;
-    const char *library_name = strrchr(library.dli_fname, '/');
     const char *bridge_name = strrchr(bridge.dli_fname, '/');
-    if (library_name == NULL || bridge_name == NULL)
+    if (bridge_name == NULL)
         return 0;
-    size_t length = (size_t)(library_name - library.dli_fname);
-    return length == (size_t)(bridge_name - bridge.dli_fname) &&
-           memcmp(library.dli_fname, bridge.dli_fname, length) == 0;
+    size_t length = (size_t)(bridge_name - bridge.dli_fname) + 1;
+    char expected[PATH_MAX];
+    if (length + sizeof LIBRARY_FILE > sizeof expected)
+        return 0;
+    memcpy(expected, bridge.dli_fname, length);
+    memcpy(expected + length, LIBRARY_FILE, sizeof LIBRARY_FILE);
+
+    struct stat used;
+    struct stat checked;
+    return stat(library.dli_fname, &used) == 0 && stat(expected, &checked) == 0 &&
+           used.st_dev == checked.st_dev && used.st_ino == checked.st_ino;
 }
 #endif
 
@@ -415,7 +431,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
     if (!library_is_next_to_bridge()) {
         jclass error = (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError");
         if (error != NULL)
-            (*env)->ThrowNew(env, error, "another libpyloros is already loaded in this process");
+            (*env)->ThrowNew(env, error, "the process does not use the " LIBRARY_FILE
+                             " next to the bridge; it may have loaded another one before");
         return JNI_ERR;
     }
     uint32_t v = pyloros_abi_version();

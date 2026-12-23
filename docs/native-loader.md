@@ -14,7 +14,7 @@ against an administrator, or against a program that already runs under your acco
 
 - **Paths.** Both are absolute, have no `.` or `..`, and name the same directory.
 - **Digests.** The SHA-256 of each file is the expected one. The program has to give both
-  digests. For `loadBundled` they come from the main JAR. They never come from a file next
+  digests. For `loadBundled` they come from the main JAR. Never take them from a file next
   to the libraries.
 - **Version.** After the load, the version of `libpyloros` has to fit.
 
@@ -32,9 +32,11 @@ digests does nothing, and one with other files fails.
 - They, their directory and every directory above it belong to `root` or to the current
   account, and neither the group nor others may write to them. This is why a shared
   directory such as `/tmp` is refused.
-- `libpyloros` is loaded first, by its full path. The bridge finds it by name, so it makes
-  sure that it got the file next to itself. If the process has already loaded another
-  `libpyloros`, the load fails with an `UnsatisfiedLinkError`.
+- `libpyloros` is loaded first, by its full path. The bridge gets it by name, so it makes
+  sure that it got the `libpyloros.so` or `libpyloros.dylib` next to itself. If the process
+  has already loaded another one, the load fails with an `UnsatisfiedLinkError`. The bridge
+  cannot notice a file that was replaced after native code had loaded it from this very
+  path. Then the old library stays in use.
 
 Only the owner and the mode are read. An additional access list on macOS (`chmod +a`) is
 not noticed.
@@ -116,7 +118,8 @@ It unpacks both files from the `natives-<platform>` JAR and passes them to `load
 `scripts/check_bridge.py` and `native/cmake/verify_windows_bridge.cmake` stop a release if
 the bridge exports anything other than `JNI_OnLoad`, or if it needs a library that is not
 part of the system. On Linux and macOS it may also need `libpyloros`, from its own
-directory.
+directory. On Linux the system has to look up all functions when it loads the bridge, so
+that a library loaded later cannot take their place.
 
 What is not checked or tested yet is in
 [issue 53](https://github.com/mateusz-klatt/pyloros-java/issues/53).

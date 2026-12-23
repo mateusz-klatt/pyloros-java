@@ -12,6 +12,7 @@ LINUX_DYNAMIC = """
  0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
  0x000000000000000e (SONAME)             Library soname: [libpyloros_jni.so]
  0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN]
+ 0x000000006ffffffb (FLAGS_1)            Flags: NOW
 """
 LINUX_LOADER = " 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-aarch64.so.1]\n"
 LINUX_X86_64_VER_SYMS = """
@@ -81,6 +82,12 @@ class CheckBridgeTest(unittest.TestCase):
     def assert_refused(self, message, check, *output):
         with self.assertRaisesRegex(ValueError, message):
             check(*output)
+
+    def test_refuses_functions_that_are_looked_up_later(self):
+        for flags in ("", " 0x000000006ffffffb (FLAGS_1)            Flags: NODELETE\n"):
+            with self.subTest(flags=flags):
+                dynamic = "".join(line for line in LINUX_DYNAMIC.splitlines(True) if "FLAGS_1" not in line)
+                self.assert_refused("-z now", check_x86_64, LINUX_SYMBOLS, dynamic + flags, LINUX_X86_64_VER_SYMS)
 
     def test_refuses_extra_or_missing_loader_symbols_on_aarch64(self):
         extra_loader_sym = LINUX_AARCH64_VER_SYMS.replace(

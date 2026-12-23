@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -96,6 +97,18 @@ class FreshJvmTest {
         Path library = TestNatives.library();
         Path copy = Files.copy(library, other.resolve(library.getFileName()));
         assertEquals("probe ok", run("another-library-first", null, copy.toString()));
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX) // where the name inside the library counts, not the name of the file
+    void refusesToUseAnotherFileFromTheSameDirectory() throws Exception {
+        Path library = TestNatives.library();
+        Path old = Files.copy(library, library.resolveSibling("libpyloros-old.so"));
+        try {
+            assertEquals("probe ok", run("another-library-first", null, old.toString()));
+        } finally {
+            Files.delete(old);
+        }
     }
 
     @ParameterizedTest
