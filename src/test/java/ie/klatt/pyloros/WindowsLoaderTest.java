@@ -17,6 +17,7 @@ import java.nio.channels.FileLock;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -146,6 +147,15 @@ class WindowsLoaderTest {
         if (TestNatives.windows()) {
             try (FileChannel ch = NativeLibraries.DEFAULT_OPS.openNoShare(file)) {
                 assertTrue(ch.isOpen());
+                assertThrows(FileSystemException.class, () -> Files.writeString(file, "other"));
+                assertThrows(FileSystemException.class, () -> Files.move(file, dir.resolve("moved.bin")));
+                assertThrows(FileSystemException.class, () -> Files.delete(file));
+                assertEquals("probe", Files.readString(file));
+            }
+            // A program that already writes to the file blocks the loader.
+            try (FileChannel writer = FileChannel.open(file, StandardOpenOption.WRITE)) {
+                assertTrue(writer.isOpen());
+                assertThrows(FileSystemException.class, () -> NativeLibraries.DEFAULT_OPS.openNoShare(file));
             }
             NativeLibraries.WindowsDirectoryAcl acl = NativeLibraries.DEFAULT_WINDOWS_DIR_OPS.readWindowsDirectoryAcl(dir);
             assertNotNull(acl);

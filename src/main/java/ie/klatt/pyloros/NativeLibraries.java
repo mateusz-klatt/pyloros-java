@@ -34,9 +34,9 @@ import java.util.function.Function;
  * Loads libpyloros and the JNI bridge from one protected directory, after
  * checking each file's SHA-256.
  *
- * <p>On POSIX, libpyloros is loaded first by full path, then the bridge, which
- * finds it through its rpath ({@code $ORIGIN} / {@code @loader_path}) and
- * checks the ABI in {@code JNI_OnLoad}.
+ * <p>On POSIX, libpyloros is loaded first by full path, then the bridge. The
+ * system gives the bridge a libpyloros by name, so {@code JNI_OnLoad} checks
+ * that it is the file next to the bridge, and then checks the ABI.
  *
  * <p>On Windows, both DLLs must reside in one protected directory on a directly
  * mounted local disk. The bridge imports only Windows system DLLs (never
@@ -440,11 +440,14 @@ public final class NativeLibraries {
             if (!Objects.equals(library.getParent(), bridge.getParent())) {
                 throw new IllegalArgumentException("library and bridge must share one directory");
             }
-            checkDirectoryPosix(library.getParent());
-            verifyPosix(library, libDigest);
-            verifyPosix(bridge, bridgeDigest);
-            ops.loadLibrary(library.toString());
-            ops.loadLibrary(bridge.toString());
+            // Check and load exactly the real files: on macOS a parent may be a link.
+            Path directory = checkDirectoryPosix(library.getParent());
+            Path realLibrary = directory.resolve(library.getFileName());
+            Path realBridge = directory.resolve(bridge.getFileName());
+            verifyPosix(realLibrary, libDigest);
+            verifyPosix(realBridge, bridgeDigest);
+            ops.loadLibrary(realLibrary.toString());
+            ops.loadLibrary(realBridge.toString());
             int v = NativeApi.abiVersion();
             if ((v >>> 16) != (Abi.VERSION_1_0 >>> 16) || (v & 0xffff) < (Abi.VERSION_1_0 & 0xffff)) {
                 throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
@@ -687,19 +690,28 @@ public final class NativeLibraries {
         }
     }
 
-    private static void checkDirectoryPosix(Path dir) {
+    /** Returns the real path of the directory. Both paths have been checked. */
+    private static Path checkDirectoryPosix(Path dir) {
         try {
             BasicFileAttributes a = Files.readAttributes(dir, BasicFileAttributes.class,
                     LinkOption.NOFOLLOW_LINKS);
             if (!a.isDirectory()) {
                 throw new SecurityException("library directory is not a directory");
             }
-            // The directory and every parent must be safe from other users.
-            for (Path p = dir; p != null; p = p.getParent()) {
-                checkNotWritableByOthers(p);
-            }
+            // Linux reports a link as writable by everybody, so this refuses links there. macOS does not.
+            checkChainPosix(dir);
+            Path real = dir.toRealPath();
+            checkChainPosix(real);
+            return real;
         } catch (IOException e) {
             throw new SecurityException("library directory is not readable", e);
+        }
+    }
+
+    /** The directory and every parent must be safe from other users. */
+    private static void checkChainPosix(Path dir) throws IOException {
+        for (Path p = dir; p != null; p = p.getParent()) {
+            checkNotWritableByOthers(p);
         }
     }
 

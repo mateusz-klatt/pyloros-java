@@ -11,11 +11,21 @@
  *    never holds a value it cannot represent.
  *  - Methods are bound with RegisterNatives; JNI_OnLoad is the only symbol
  *    this library needs to export.
+ *  - On POSIX the system looks for libpyloros by name. JNI_OnLoad accepts only
+ *    the file next to this bridge, because Java checked the digest of that one.
  */
+#ifndef _WIN32
+# define _GNU_SOURCE /* dladdr, RTLD_NOLOAD */
+#endif
 #include <jni.h>
 #include <pyloros/pyloros.h>
 #ifdef _WIN32
 # include "pyloros_win_loader.h"
+#else
+# include <dlfcn.h>
+# include <libgen.h>
+# include <limits.h>
+# include <stdio.h>
 #endif
 
 #include <stdint.h>
@@ -375,17 +385,57 @@ static const JNINativeMethod methods[] = {
 #endif
 };
 
+#ifndef _WIN32
+# ifdef __APPLE__
+#  define LIBRARY_FILE "libpyloros.dylib"
+# else
+#  define LIBRARY_FILE "libpyloros.so"
+# endif
+
+/* If the process has already loaded another libpyloros, the system gives the bridge that one.
+ * It looks up all functions together when it loads the bridge (-z now on Linux), so one is enough.
+ * This does not notice a foreign library that has other functions of libpyloros, but not this one. */
+static int library_is_next_to_bridge(void)
+{
+    uint32_t (*function)(void) = pyloros_abi_version;
+    const void *used;
+    _Static_assert(sizeof used == sizeof function, "function pointers must fit");
+    memcpy(&used, &function, sizeof used);
+
+    Dl_info bridge;
+    char bridge_path[PATH_MAX] = "";
+    if (dladdr(methods, &bridge) != 0)
+        snprintf(bridge_path, sizeof bridge_path, "%s", bridge.dli_fname);
+    char path[sizeof bridge_path + sizeof LIBRARY_FILE];
+    snprintf(path, sizeof path, "%s/" LIBRARY_FILE, dirname(bridge_path));
+
+    /* RTLD_NOLOAD only finds a library that is loaded already. Java has just loaded this one. */
+    void *checked = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+    int same = checked != NULL && dlsym(checked, "pyloros_abi_version") == used;
+    if (checked != NULL)
+        dlclose(checked);
+    return same;
+}
+#endif
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
+        return JNI_ERR;
 #ifndef _WIN32
+    if (!library_is_next_to_bridge()) {
+        jclass error = (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError");
+        if (error != NULL)
+            (*env)->ThrowNew(env, error, "the process does not use the " LIBRARY_FILE
+                             " next to the bridge; it may have loaded another one before");
+        return JNI_ERR;
+    }
     uint32_t v = pyloros_abi_version();
     if ((v >> 16) != (REQUIRED_ABI >> 16) || v < REQUIRED_ABI)
         return JNI_ERR;
 #endif
-    JNIEnv *env = NULL;
-    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
-        return JNI_ERR;
     jclass cls = (*env)->FindClass(env, PYLOROS_JNI_CLASS);
     if (cls == NULL)
         return JNI_ERR;

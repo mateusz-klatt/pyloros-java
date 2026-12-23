@@ -7,9 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
-import java.util.UUID;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -19,45 +16,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * Owner and DACL rules of the Windows loader, checked against real NTFS objects.
- *
- * <p>Every test first loads the libraries from its private directory, then changes one
- * thing. A refusal can therefore come only from that change.
  */
 @Tag("mock") // the probe opens a config path that only the test double accepts
 @EnabledOnOs(OS.WINDOWS)
-class WindowsAclTest {
-    private static final String EVERYONE = "*S-1-1-0";
-
-    private Path scratch;
-    private Path parent;
-    private Path dir;
-    private Path library;
-    private Path bridge;
-
-    @BeforeEach
-    void createTrustedCopy() throws Exception {
-        scratch = Files.createDirectory(
-                TestNatives.dir().getParent().resolve(".pyloros-win-acl-" + UUID.randomUUID()));
-        TestNatives.restrictWindowsDirectory(scratch);
-        parent = Files.createDirectory(scratch.resolve("parent"));
-        TestNatives.restrictWindowsDirectory(parent);
-        dir = Files.createDirectory(parent.resolve("lib"));
-        TestNatives.restrictWindowsDirectory(dir);
-        library = Files.copy(TestNatives.library(), dir.resolve("pyloros.dll"));
-        bridge = Files.copy(TestNatives.bridge(), dir.resolve("pyloros_jni.dll"));
-        // Protected file DACLs: a change on a directory must not reach the files.
-        TestNatives.restrictWindowsKeyFile(library);
-        TestNatives.restrictWindowsKeyFile(bridge);
-        assertEquals("probe ok", probe("win-expect-allow"));
-    }
-
-    @AfterEach
-    void removeCopy() {
-        if (scratch != null) {
-            FreshJvmTest.deleteWindowsScratch(scratch);
-        }
-    }
-
+class WindowsAclTest extends WindowsLibraryCopy {
     @ParameterizedTest(name = "{0} {1}")
     @CsvSource({
         "library, WD", "library, AD", "library, DE", "library, WDAC", "library, WO", "library, GA",
@@ -102,16 +64,39 @@ class WindowsAclTest {
                 // SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, no DACL.
                 + "$rc = $t::SetNamedSecurityInfoW($env:PYLOROS_ACL_TARGET, 1, 4, 0, 0, 0, 0);"
                 + "if ($rc -ne 0) { throw \"SetNamedSecurityInfoW failed: $rc\" }";
-        ProcessBuilder command = new ProcessBuilder(
-                FreshJvmTest.system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile",
-                "-NonInteractive", "-EncodedCommand", Base64.getEncoder().encodeToString(
-                        script.getBytes(StandardCharsets.UTF_16LE)));
-        command.environment().put("PYLOROS_ACL_TARGET", library.toString());
-        FreshJvmTest.WinToolResult result = FreshJvmTest.execWinTool(true, command);
-        assertEquals(0, result.exitCode(), result.output());
+        runPowerShell(script, library, "");
         String listing = FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
                 library.toString()).output();
         assertTrue(listing.contains("No permissions are set"), listing);
+        assertEquals("probe ok", probe("win-expect-refuse"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"library", "bridge", "dir", "parent"})
+    void refusesAnEntryOfAnUnknownKind(String object) throws Exception {
+        // A conditional entry. It only grants reading, but the loader cannot judge its condition.
+        String entry = "(XA;;FR;;;WD;(@User.Title==\"PM\"))";
+        String script = "$ErrorActionPreference = 'Stop';"
+                + "$t = Add-Type -PassThru -Namespace PylorosTest -Name Sddl -MemberDefinition '"
+                + "[DllImport(\"advapi32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] public static extern "
+                + "bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, "
+                + "out IntPtr descriptor, IntPtr size);"
+                + "[DllImport(\"advapi32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] public static extern "
+                + "bool SetFileSecurityW(string name, uint info, IntPtr descriptor);"
+                + "';"
+                + "$p = $env:PYLOROS_ACL_TARGET;"
+                + "$sddl = (Get-Acl -LiteralPath $p).GetSecurityDescriptorSddlForm('Access') + $env:PYLOROS_ACL_ENTRY;"
+                + "$d = [IntPtr]::Zero;"
+                + "if (-not $t::ConvertStringSecurityDescriptorToSecurityDescriptorW($sddl, 1, [ref]$d, 0)) "
+                + "{ throw \"SDDL refused: $sddl\" }"
+                // DACL_SECURITY_INFORMATION
+                + "if (-not $t::SetFileSecurityW($p, 4, $d)) { throw 'SetFileSecurityW failed' }";
+        runPowerShell(script, path(object), entry);
+        Path saved = scratch.resolve("saved-acl");
+        FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
+                path(object).toString(), "/save", saved.toString());
+        String sddl = Files.readString(saved, StandardCharsets.UTF_16LE);
+        assertTrue(sddl.contains("(XA;"), sddl);
         assertEquals("probe ok", probe("win-expect-refuse"));
     }
 
@@ -120,18 +105,14 @@ class WindowsAclTest {
                 path(object).toString(), "/grant", EVERYONE + ":" + rights);
     }
 
-    private Path path(String object) {
-        return switch (object) {
-            case "library" -> library;
-            case "bridge" -> bridge;
-            case "dir" -> dir;
-            case "parent" -> parent;
-            default -> throw new IllegalArgumentException(object);
-        };
-    }
-
-    private String probe(String mode) throws Exception {
-        return FreshJvmTest.run(mode, null, library.toString(), TestNatives.sha256(TestNatives.library()),
-                bridge.toString(), TestNatives.sha256(TestNatives.bridge()));
+    private static void runPowerShell(String script, Path target, String entry) throws Exception {
+        ProcessBuilder command = new ProcessBuilder(
+                FreshJvmTest.system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile",
+                "-NonInteractive", "-EncodedCommand", Base64.getEncoder().encodeToString(
+                        script.getBytes(StandardCharsets.UTF_16LE)));
+        command.environment().put("PYLOROS_ACL_TARGET", target.toString());
+        command.environment().put("PYLOROS_ACL_ENTRY", entry);
+        FreshJvmTest.WinToolResult result = FreshJvmTest.execWinTool(true, command);
+        assertEquals(0, result.exitCode(), result.output());
     }
 }

@@ -17,6 +17,9 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -85,6 +88,28 @@ class FreshJvmTest {
     @Test
     void loaderRefusesUnsafePathsAndBadDigests() throws Exception {
         assertEquals("probe ok", run("loader-checks", null));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS) // WindowsFileTest has the Windows case, which loads
+    void refusesToUseALibraryThatTheProcessLoadedBefore(@TempDir Path other) throws Exception {
+        Path library = TestNatives.library();
+        Path copy = Files.copy(library, other.resolve(library.getFileName()));
+        assertEquals("probe ok", run("another-library-first", null, copy.toString()));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void refusesToUseAnotherFileFromTheSameDirectory() throws Exception {
+        // The system compares the name inside the library, not the name of the file.
+        Path library = TestNatives.library();
+        Path old = Files.copy(library, library.resolveSibling("old-" + library.getFileName()),
+                StandardCopyOption.REPLACE_EXISTING);
+        try {
+            assertEquals("probe ok", run("another-library-first", null, old.toString()));
+        } finally {
+            Files.delete(old);
+        }
     }
 
     @ParameterizedTest

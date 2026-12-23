@@ -2,7 +2,8 @@
 """Check a release build of the JNI bridge on Linux or macOS.
 
 The bridge may export only JNI_OnLoad, must find libpyloros next to itself and may
-depend only on libpyloros and the system C library. It must not contain the source path.
+depend only on libpyloros and the system C library. On Linux the system must look up all
+functions when it loads the bridge. The bridge must not contain the source path.
 native/cmake/verify_windows_bridge.cmake does the same job on Windows.
 """
 
@@ -94,6 +95,8 @@ def check_linux(
     require("Exports", exports, {"JNI_OnLoad"})
     require("Libraries", re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic), LINUX_LIBRARIES[platform])
     require("Search paths", re.findall(r"\((?:RPATH|RUNPATH)\).*\[(.*)\]", dynamic), {"$ORIGIN"})
+    if not re.search(r"\(FLAGS_1\).*\bNOW\b", dynamic):
+        raise ValueError("Functions are looked up only at their first call (-z now is missing)")
 
     if version_syms is None:
         if platform == "linux-aarch64":

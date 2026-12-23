@@ -1,4 +1,4 @@
-# Packaging and CI verification for Windows pyloros_jni.dll (see TODO.md #8).
+# Packaging and CI verification for Windows pyloros_jni.dll (see docs/native-loader.md).
 # Enforces:
 #  1. Filename is pyloros_jni.dll
 #  2. Exact 1 PE export: JNI_OnLoad
