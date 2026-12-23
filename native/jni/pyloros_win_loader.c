@@ -1,4 +1,4 @@
-/* Windows native loader for pyloros_jni.dll (see TODO.md # Windows loader).
+/* Windows native loader for pyloros_jni.dll (see docs/native-loader.md).
  *
  * Security invariants:
  *  - Trusted accounts are checked strictly by SID, never by localized name:

@@ -52,6 +52,7 @@ signature (`.asc`). See [release verification](docs/releasing.md#jar-signatures)
 | `src/test/java/ie/klatt/pyloros` | JUnit 5 contract tests through the real bridge; fresh-JVM probes for loading and ABI checks |
 | `examples/` | Standalone console demo (`--demo` loopback simulation and real `serve-proxy` mode), kept outside the SDK JAR |
 | `native/asan-jvm/bin/java` | JVM wrapper that injects the ASan runtime for `run-sanitizers.sh` |
+| `docs/` | [How the native libraries are loaded](docs/native-loader.md) and [how a release is made](docs/releasing.md) |
 
 ## Use
 
@@ -70,7 +71,8 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 
 * `NativeLibraries.load` needs both files in one directory. On POSIX that directory and
   every parent must be owned by root or the current user and not writable by group or
-  others; each file is a regular file with the expected SHA-256. A shared temporary
+  others; each file is a regular file with the expected SHA-256. If the current user ID
+  has no account name, as in some containers, only root may own them. A shared temporary
   directory such as `/tmp` (mode 1777) is refused by design: install both libraries in
   a directory of their own, for example one created with mode 0700 or 0755 under the
   application's install root. On Windows, **both `pyloros.dll` and `pyloros_jni.dll`
@@ -86,7 +88,8 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
   immediately after `System.load(bridge)` and before `pyloros.dll` is loaded — so
   refusal of a mapped network drive (`Z:\`) or `subst` alias happens only after the
   bridge image is mapped, permanently refusing further loads in that JVM. A repeated
-  call must give the same paths and digests.
+  call must give the same paths and digests. All checks are listed in
+  [How the native libraries are loaded](docs/native-loader.md).
 * `NativeLibraries.loadBundled(directory)` takes both files from the
   `natives-<platform>` JAR on the class path, extracts them into a subdirectory of
   `directory` and loads them with the digests recorded in the main JAR. The rules above
