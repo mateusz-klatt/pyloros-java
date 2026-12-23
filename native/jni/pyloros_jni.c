@@ -11,11 +11,18 @@
  *    never holds a value it cannot represent.
  *  - Methods are bound with RegisterNatives; JNI_OnLoad is the only symbol
  *    this library needs to export.
+ *  - On POSIX the system looks for libpyloros by name. JNI_OnLoad accepts only
+ *    the file next to this bridge, because Java checked the digest of that one.
  */
+#ifndef _WIN32
+# define _GNU_SOURCE /* dladdr */
+#endif
 #include <jni.h>
 #include <pyloros/pyloros.h>
 #ifdef _WIN32
 # include "pyloros_win_loader.h"
+#else
+# include <dlfcn.h>
 #endif
 
 #include <stdint.h>
@@ -375,17 +382,46 @@ static const JNINativeMethod methods[] = {
 #endif
 };
 
+#ifndef _WIN32
+/* If the process has already loaded another libpyloros, the system gives the bridge that one. */
+static int library_is_next_to_bridge(void)
+{
+    uint32_t (*function)(void) = pyloros_abi_version;
+    const void *address;
+    _Static_assert(sizeof address == sizeof function, "function pointers must fit");
+    memcpy(&address, &function, sizeof address);
+
+    Dl_info library;
+    Dl_info bridge;
+    if (dladdr(address, &library) == 0 || dladdr(methods, &bridge) == 0)
+        return 0;
+    const char *library_name = strrchr(library.dli_fname, '/');
+    const char *bridge_name = strrchr(bridge.dli_fname, '/');
+    if (library_name == NULL || bridge_name == NULL)
+        return 0;
+    size_t length = (size_t)(library_name - library.dli_fname);
+    return length == (size_t)(bridge_name - bridge.dli_fname) &&
+           memcmp(library.dli_fname, bridge.dli_fname, length) == 0;
+}
+#endif
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
+        return JNI_ERR;
 #ifndef _WIN32
+    if (!library_is_next_to_bridge()) {
+        jclass error = (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError");
+        if (error != NULL)
+            (*env)->ThrowNew(env, error, "another libpyloros is already loaded in this process");
+        return JNI_ERR;
+    }
     uint32_t v = pyloros_abi_version();
     if ((v >> 16) != (REQUIRED_ABI >> 16) || v < REQUIRED_ABI)
         return JNI_ERR;
 #endif
-    JNIEnv *env = NULL;
-    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
-        return JNI_ERR;
     jclass cls = (*env)->FindClass(env, PYLOROS_JNI_CLASS);
     if (cls == NULL)
         return JNI_ERR;

@@ -27,7 +27,9 @@ with other files fails.
 - They, their directory and every directory above it belong to `root` or to the current
   account, and neither the group nor others may write to them. This is why a shared
   directory such as `/tmp` is refused.
-- `libpyloros` is loaded first, by its full path. The bridge finds it in its own directory.
+- `libpyloros` is loaded first, by its full path. The bridge finds it by name, so it makes
+  sure that it got the file next to itself. If the process has already loaded another
+  `libpyloros`, the load fails with an `UnsatisfiedLinkError`.
 
 Java compares the owner by account name. If the user ID has no name, as in some
 containers, only directories of `root` pass. Install the libraries as `root` there, or

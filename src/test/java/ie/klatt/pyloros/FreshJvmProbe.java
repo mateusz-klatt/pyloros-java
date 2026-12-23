@@ -62,6 +62,15 @@ public final class FreshJvmProbe {
                 loaderChecks(lib, bridge);
                 System.out.println("probe ok");
             }
+            case "another-library-first" -> {
+                // The same functions under the same name, but from a file whose digest nobody checked.
+                System.load(args[1]);
+                requireMessage(expect(UnsatisfiedLinkError.class, "load after another libpyloros",
+                        TestNatives::load), "another libpyloros is already loaded");
+                expect(IllegalStateException.class, "open after the refusal",
+                        () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
             case "win-expect-refuse" -> {
                 Path candLib = Path.of(args[1]);
                 String libSha = args[2];
