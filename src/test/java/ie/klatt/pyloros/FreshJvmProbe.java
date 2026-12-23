@@ -1,11 +1,18 @@
 package ie.klatt.pyloros;
 
+import java.io.IOException;
+import java.lang.ref.Reference;
+import java.nio.MappedByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
 
 /**
  * Checks that need a JVM in which Pyloros was never loaded. Started as a
@@ -60,8 +67,11 @@ public final class FreshJvmProbe {
                 String libSha = args[2];
                 Path candBridge = Path.of(args[3]);
                 String bridgeSha = args[4];
-                expect(SecurityException.class, "Windows path alias refusal: " + candLib,
+                Throwable refusal = expect(SecurityException.class, "Windows path alias refusal: " + candLib,
                         () -> NativeLibraries.load(candLib, libSha, candBridge, bridgeSha));
+                if (args.length > 5) {
+                    requireMessage(refusal, args[5]);
+                }
                 expect(IllegalStateException.class, "open after refused Windows path",
                         () -> RemoteClient.open(mockConfig));
                 System.out.println("probe ok");
@@ -72,6 +82,34 @@ public final class FreshJvmProbe {
                 Path candBridge = Path.of(args[3]);
                 String bridgeSha = args[4];
                 NativeLibraries.load(candLib, libSha, candBridge, bridgeSha);
+                RemoteClient.open(mockConfig).close();
+                System.out.println("probe ok");
+            }
+            case "win-held-files" -> {
+                loadCopy(args);
+                expectHeldFiles(Path.of(args[1]), Path.of(args[3]));
+                // Windows lets a program rename a loaded library, so the refusals come from the open files.
+                Path other = Path.of(args[5]);
+                System.load(other.toString());
+                Files.move(other, other.resolveSibling("renamed.dll"));
+                RemoteClient.open(mockConfig).close();
+                System.out.println("probe ok");
+            }
+            case "win-mapped-file" -> {
+                MappedByteBuffer view = mapForWriting(Path.of(args[5]));
+                // The same byte again: the view can write, and the digest stays right.
+                view.put(0, view.get(0));
+                requireMessage(expect(SecurityException.class, "load of a file that is mapped for writing",
+                        () -> loadCopy(args)), "without write/delete sharing");
+                expect(IllegalStateException.class, "open after the refusal",
+                        () -> RemoteClient.open(mockConfig));
+                Reference.reachabilityFence(view);
+                System.out.println("probe ok");
+            }
+            case "win-lookalike" -> {
+                // It has the name pyloros.dll but none of its functions.
+                System.load(args[5]);
+                loadCopy(args);
                 RemoteClient.open(mockConfig).close();
                 System.out.println("probe ok");
             }
@@ -109,16 +147,51 @@ public final class FreshJvmProbe {
         void run() throws Exception;
     }
 
-    private static void expect(Class<? extends Throwable> type, String what, Call call) {
+    private static Throwable expect(Class<? extends Throwable> type, String what, Call call) {
+        Throwable thrown = null;
         try {
             call.run();
         } catch (Throwable t) {
-            if (type.isInstance(t)) {
-                return;
-            }
-            fail(what + ": got " + t);
+            thrown = t;
         }
-        fail(what + ": no " + type.getSimpleName());
+        if (thrown == null) {
+            fail(what + ": no " + type.getSimpleName());
+        }
+        if (!type.isInstance(thrown)) {
+            fail(what + ": got " + thrown);
+        }
+        return thrown;
+    }
+
+    private static void requireMessage(Throwable refusal, String part) {
+        if (!String.valueOf(refusal.getMessage()).contains(part)) {
+            fail("refused for another reason: " + refusal);
+        }
+    }
+
+    /** Library, its digest, bridge and its digest, as {@link WindowsLibraryCopy} passes them. */
+    private static void loadCopy(String[] args) {
+        NativeLibraries.load(Path.of(args[1]), args[2], Path.of(args[3]), args[4]);
+    }
+
+    private static void expectHeldFiles(Path library, Path bridge) {
+        for (Path file : List.of(library, bridge)) {
+            expect(FileSystemException.class, "write to " + file,
+                    () -> FileChannel.open(file, StandardOpenOption.WRITE).close());
+            expect(FileSystemException.class, "rename " + file,
+                    () -> Files.move(file, file.resolveSibling("moved.dll")));
+            expect(FileSystemException.class, "delete " + file, () -> Files.delete(file));
+        }
+        Path directory = library.getParent();
+        expect(FileSystemException.class, "rename " + directory,
+                () -> Files.move(directory, directory.resolveSibling("moved")));
+    }
+
+    /** The view stays writable after the file itself is closed. */
+    private static MappedByteBuffer mapForWriting(Path file) throws IOException {
+        try (FileChannel writer = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            return writer.map(FileChannel.MapMode.READ_WRITE, 0, writer.size());
+        }
     }
 
     /** Every refusal path of NativeLibraries.load, before anything is loaded. */
