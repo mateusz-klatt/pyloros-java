@@ -88,7 +88,7 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
   immediately after `System.load(bridge)` and before `pyloros.dll` is loaded — so
   refusal of a mapped network drive (`Z:\`) or `subst` alias happens only after the
   bridge image is mapped, permanently refusing further loads in that JVM. A repeated
-  call must give the same paths and digests. All checks are listed in
+  call must give the same paths and digests. The reasons and the details are in
   [How the native libraries are loaded](docs/native-loader.md).
 * `NativeLibraries.loadBundled(directory)` takes both files from the
   `natives-<platform>` JAR on the class path, extracts them into a subdirectory of
