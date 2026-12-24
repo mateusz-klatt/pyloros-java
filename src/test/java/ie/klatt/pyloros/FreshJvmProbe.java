@@ -62,6 +62,12 @@ public final class FreshJvmProbe {
                 loaderChecks(lib, bridge);
                 System.out.println("probe ok");
             }
+            case "unknown-user-name" -> {
+                // Java sets this value if the user ID has no account name.
+                System.setProperty("user.name", "?");
+                TestNatives.load();
+                System.out.println("probe ok");
+            }
             case "another-library-first" -> {
                 // The same functions under the same name, but from a file whose digest nobody checked.
                 System.load(args[1]);

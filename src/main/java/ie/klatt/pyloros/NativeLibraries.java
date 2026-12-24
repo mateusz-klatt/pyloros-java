@@ -722,8 +722,7 @@ public final class NativeLibraries {
             throw new SecurityException("POSIX file attributes are unavailable");
         }
         PosixFileAttributes a = view.readAttributes();
-        String owner = a.owner().getName();
-        if (!owner.equals("root") && !owner.equals(System.getProperty("user.name"))) {
+        if (!isOwnerTrusted(p, a.owner().getName())) {
             throw new SecurityException("library location has an untrusted owner");
         }
         Set<PosixFilePermission> perms = a.permissions();
@@ -731,6 +730,18 @@ public final class NativeLibraries {
                 || perms.contains(PosixFilePermission.OTHERS_WRITE)) {
             throw new SecurityException("library location is writable by other users");
         }
+    }
+
+    /** Only root and the current account. */
+    private static boolean isOwnerTrusted(Path p, String name) throws IOException {
+        Path process = Path.of("/proc/self");
+        if (Files.isDirectory(process)) {
+            // Linux: a user ID can have no name, for example in a container. /proc/self belongs to
+            // the current user, or to root if the process may not be inspected.
+            Object owner = Files.getAttribute(p, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+            return owner.equals(0) || owner.equals(Files.getAttribute(process, "unix:uid"));
+        }
+        return name.equals("root") || name.equals(System.getProperty("user.name"));
     }
 
     static byte[] parseDigest(String expectedHex) {

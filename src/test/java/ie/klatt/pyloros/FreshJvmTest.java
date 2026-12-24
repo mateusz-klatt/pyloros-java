@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -88,6 +89,12 @@ class FreshJvmTest {
     @Test
     void loaderRefusesUnsafePathsAndBadDigests() throws Exception {
         assertEquals("probe ok", run("loader-checks", null));
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX) // macOS compares the names
+    void comparesTheOwnerByUserId() throws Exception {
+        assertEquals("probe ok", run("unknown-user-name", null));
     }
 
     @Test

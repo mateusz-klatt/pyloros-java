@@ -41,9 +41,10 @@ digests does nothing, and one with other files fails.
 Only the owner and the mode are read. An additional access list on macOS (`chmod +a`) is
 not noticed.
 
-Java compares the owner by account name, and takes the current one from the system property
-`user.name`. If the user ID has no name, as in some containers, only directories of `root`
-pass. Install the libraries as `root` there, or give the user an entry in `/etc/passwd`.
+On Linux the owner is compared by user ID, so a user without an account name, as in some
+containers, can own the libraries. The current user is the owner of `/proc/self`. On macOS,
+and on Linux without `/proc`, the account names are compared, and the current one comes
+from the system property `user.name`.
 
 ## On Windows
 
