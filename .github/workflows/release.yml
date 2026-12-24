@@ -160,7 +160,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 9de77c90949a6b1a8cd4c5a532ec02e8f47c26ab7fda8e4fade84f0828683d2e # v1.3.2
+          ref: 87ac7502679f39b24c848ea704110e9ffc844ce97084d9561c87f88904ef9143 # v1.4.0
           path: build/core-source
           persist-credentials: false
 
@@ -951,7 +951,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 9de77c90949a6b1a8cd4c5a532ec02e8f47c26ab7fda8e4fade84f0828683d2e # v1.3.2
+          ref: 87ac7502679f39b24c848ea704110e9ffc844ce97084d9561c87f88904ef9143 # v1.4.0
           path: build/core-source
           persist-credentials: false
 
