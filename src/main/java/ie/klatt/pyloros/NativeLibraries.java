@@ -21,6 +21,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -710,9 +711,13 @@ public final class NativeLibraries {
 
     /** The directory and every parent must be safe from other users. */
     private static void checkChainPosix(Path dir) throws IOException {
+        List<Path> chain = new ArrayList<>();
         for (Path p = dir; p != null; p = p.getParent()) {
             checkNotWritableByOthers(p);
+            chain.add(0, p);
         }
+        // The root comes first: nobody can swap a directory once those above it have passed.
+        MacAccessLists.check(chain);
     }
 
     private static void checkNotWritableByOthers(Path p) throws IOException {
@@ -774,6 +779,7 @@ public final class NativeLibraries {
                 throw new SecurityException("library is not a regular file");
             }
             checkNotWritableByOthers(file);
+            MacAccessLists.check(List.of(file));
             MessageDigest md = newSha256();
             try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] buf = new byte[65536];

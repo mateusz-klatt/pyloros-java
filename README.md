@@ -71,7 +71,8 @@ try (RemoteClient client = RemoteClient.open(Path.of("/etc/myapp/pyloros/remote.
 
 * `NativeLibraries.load` needs both files in one directory. On POSIX that directory and
   every parent must be owned by root or the current user and not writable by group or
-  others; each file is a regular file with the expected SHA-256. A shared temporary
+  others; each file is a regular file with the expected SHA-256. On macOS, an access
+  list (`chmod +a`) that allows anything but reading is refused, too. A shared temporary
   directory such as `/tmp` (mode 1777) is refused by design: install both libraries in
   a directory of their own, for example one created with mode 0700 or 0755 under the
   application's install root. On Windows, **both `pyloros.dll` and `pyloros_jni.dll`

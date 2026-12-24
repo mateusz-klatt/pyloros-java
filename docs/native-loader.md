@@ -38,8 +38,14 @@ digests does nothing, and one with other files fails.
   cannot notice a file that was replaced after native code had loaded it from this very
   path. Then the old library stays in use.
 
-Only the owner and the mode are read. An additional access list on macOS (`chmod +a`) is
-not noticed.
+On macOS an access list (`chmod +a`) can let another account change a file whose owner and
+mode look safe. Java has no API for these lists there, so it runs `/bin/ls -lden` for both
+files and for all these directories. An entry that allows anything but reading is refused,
+no matter for whom, so also one for `root` or the current account: `chmod -N <path>` removes
+the list. An entry that cannot be read is refused, too, and so is everything if the program
+may not start `/bin/ls` or if it does not finish within 30 seconds. Entries that deny something
+pass: macOS puts one on every home directory. On Linux the mode is enough: its group part
+shows the most that a POSIX access list (`setfacl`) allows to other accounts.
 
 On Linux the owner is compared by user ID, so a user without an account name, as in some
 containers, can own the libraries. The current user is the owner of `/proc/self`. On macOS,
