@@ -736,8 +736,8 @@ public final class NativeLibraries {
     private static boolean isOwnerTrusted(Path p, String name) throws IOException {
         Path process = Path.of("/proc/self");
         if (Files.isDirectory(process)) {
-            // Linux: a user ID can have no name, for example in a container. /proc/self belongs to
-            // the current user, or to root if the process may not be inspected.
+            // Linux: a user ID can have no name, for example in a container. The directory /proc/self
+            // always belongs to the effective user.
             Object owner = Files.getAttribute(p, "unix:uid", LinkOption.NOFOLLOW_LINKS);
             return owner.equals(0) || owner.equals(Files.getAttribute(process, "unix:uid"));
         }
