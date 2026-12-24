@@ -722,7 +722,7 @@ public final class NativeLibraries {
             throw new SecurityException("POSIX file attributes are unavailable");
         }
         PosixFileAttributes a = view.readAttributes();
-        if (!isOwnerTrusted(p, a.owner().getName())) {
+        if (!isOwnerTrusted(p, a.owner().getName(), Path.of("/proc/self"))) {
             throw new SecurityException("library location has an untrusted owner");
         }
         Set<PosixFilePermission> perms = a.permissions();
@@ -733,8 +733,7 @@ public final class NativeLibraries {
     }
 
     /** Only root and the current account. */
-    private static boolean isOwnerTrusted(Path p, String name) throws IOException {
-        Path process = Path.of("/proc/self");
+    static boolean isOwnerTrusted(Path p, String name, Path process) throws IOException {
         if (Files.isDirectory(process)) {
             // Linux: a user ID can have no name, for example in a container. The directory /proc/self
             // always belongs to the effective user.
