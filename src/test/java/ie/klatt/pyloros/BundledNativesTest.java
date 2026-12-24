@@ -184,6 +184,26 @@ class BundledNativesTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    void comparesTheNamesOfTheOwnersWithoutProc() throws Exception {
+        Path none = scratch.resolve("no-proc");
+        for (String trusted : List.of("root", System.getProperty("user.name"))) {
+            assertTrue(NativeLibraries.isOwnerTrusted(scratch, trusted, none));
+        }
+        assertFalse(NativeLibraries.isOwnerTrusted(scratch, "somebody-else", none));
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void comparesTheUserIdsOfTheOwnersWithProc() throws Exception {
+        // The name does not count here. The root directory stands for a process of root.
+        assertTrue(NativeLibraries.isOwnerTrusted(scratch, "somebody-else", Path.of("/proc/self")));
+        assertTrue(NativeLibraries.isOwnerTrusted(Path.of("/"), "somebody-else", Path.of("/proc/self")));
+        boolean runsAsRoot = Files.getAttribute(scratch, "unix:uid").equals(0);
+        assertEquals(runsAsRoot, NativeLibraries.isOwnerTrusted(scratch, "root", Path.of("/")));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
     void checksTheDirectoriesAboveAlsoBehindALink() throws Exception {
         Path open = Files.createDirectory(scratch.resolve("open"));
         Path libraries = Files.createDirectory(open.resolve("libraries"));
