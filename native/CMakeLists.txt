@@ -93,13 +93,21 @@ if(WIN32)
       set(PYLOROS_EXPECT_DEPENDENT_LOAD_FLAG ON)
     endif()
     get_filename_component(PYLOROS_C_TOOL_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+    get_filename_component(PYLOROS_REPOSITORY_DIR "${CMAKE_CURRENT_SOURCE_DIR}" DIRECTORY)
+    set(PYLOROS_VERIFY_BRIDGE "${CMAKE_COMMAND}"
+      "-DMODULE=$<TARGET_FILE:pyloros_jni>"
+      "-DCOMPILER_DIR=${PYLOROS_C_TOOL_DIR}"
+      "-DSYSTEM_DLLS_ONLY=${PYLOROS_SYSTEM_DLLS_ONLY}"
+      "-DREQUIRE_DEPENDENT_LOAD_FLAG=${PYLOROS_EXPECT_DEPENDENT_LOAD_FLAG}")
     add_test(NAME verify_windows_bridge
-      COMMAND "${CMAKE_COMMAND}"
-        "-DMODULE=$<TARGET_FILE:pyloros_jni>"
-        "-DCOMPILER_DIR=${PYLOROS_C_TOOL_DIR}"
-        "-DSYSTEM_DLLS_ONLY=${PYLOROS_SYSTEM_DLLS_ONLY}"
-        "-DREQUIRE_DEPENDENT_LOAD_FLAG=${PYLOROS_EXPECT_DEPENDENT_LOAD_FLAG}"
+      COMMAND ${PYLOROS_VERIFY_BRIDGE} "-DSOURCE_DIR=${PYLOROS_REPOSITORY_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_windows_bridge.cmake")
+    # The bridge always contains the name of this import, so the check has to report it.
+    add_test(NAME verify_windows_bridge_finds_a_path
+      COMMAND ${PYLOROS_VERIFY_BRIDGE} "-DSOURCE_DIR=advapi32.DLL"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_windows_bridge.cmake")
+    set_tests_properties(verify_windows_bridge_finds_a_path PROPERTIES
+      PASS_REGULAR_EXPRESSION "contains the source path")
   endif()
 else()
   add_library(pyloros_jni SHARED jni/pyloros_jni.c)
