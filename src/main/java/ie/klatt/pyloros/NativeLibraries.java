@@ -21,6 +21,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -701,6 +702,8 @@ public final class NativeLibraries {
             // Linux reports a link as writable by everybody, so this refuses links there. macOS does not.
             checkChainPosix(dir);
             Path real = dir.toRealPath();
+            // Not a repetition, even if both paths are the same: it notices a directory that somebody
+            // swapped before removing their own access list entry.
             checkChainPosix(real);
             return real;
         } catch (IOException e) {
@@ -710,9 +713,13 @@ public final class NativeLibraries {
 
     /** The directory and every parent must be safe from other users. */
     private static void checkChainPosix(Path dir) throws IOException {
+        List<Path> chain = new ArrayList<>();
         for (Path p = dir; p != null; p = p.getParent()) {
             checkNotWritableByOthers(p);
+            chain.add(0, p);
         }
+        // The root comes first: nobody can swap a directory once those above it have passed.
+        MacAccessLists.check(chain);
     }
 
     private static void checkNotWritableByOthers(Path p) throws IOException {
@@ -722,8 +729,7 @@ public final class NativeLibraries {
             throw new SecurityException("POSIX file attributes are unavailable");
         }
         PosixFileAttributes a = view.readAttributes();
-        String owner = a.owner().getName();
-        if (!owner.equals("root") && !owner.equals(System.getProperty("user.name"))) {
+        if (!isOwnerTrusted(p, a.owner().getName(), Path.of("/proc/self"))) {
             throw new SecurityException("library location has an untrusted owner");
         }
         Set<PosixFilePermission> perms = a.permissions();
@@ -731,6 +737,17 @@ public final class NativeLibraries {
                 || perms.contains(PosixFilePermission.OTHERS_WRITE)) {
             throw new SecurityException("library location is writable by other users");
         }
+    }
+
+    /** Only root and the current account. */
+    static boolean isOwnerTrusted(Path p, String name, Path process) throws IOException {
+        if (Files.isDirectory(process)) {
+            // Linux: a user ID can have no name, for example in a container. The directory /proc/self
+            // always belongs to the effective user.
+            Object owner = Files.getAttribute(p, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+            return owner.equals(0) || owner.equals(Files.getAttribute(process, "unix:uid"));
+        }
+        return name.equals("root") || name.equals(System.getProperty("user.name"));
     }
 
     static byte[] parseDigest(String expectedHex) {
@@ -763,6 +780,7 @@ public final class NativeLibraries {
                 throw new SecurityException("library is not a regular file");
             }
             checkNotWritableByOthers(file);
+            MacAccessLists.check(List.of(file));
             MessageDigest md = newSha256();
             try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] buf = new byte[65536];

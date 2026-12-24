@@ -62,6 +62,12 @@ public final class FreshJvmProbe {
                 loaderChecks(lib, bridge);
                 System.out.println("probe ok");
             }
+            case "unknown-user-name" -> {
+                // Java sets this value if the user ID has no account name.
+                System.setProperty("user.name", "?");
+                TestNatives.load();
+                System.out.println("probe ok");
+            }
             case "another-library-first" -> {
                 // The same functions under the same name, but from a file whose digest nobody checked.
                 System.load(args[1]);
@@ -257,6 +263,10 @@ public final class FreshJvmProbe {
             expect(SecurityException.class, "world-writable file",
                     () -> NativeLibraries.load(open.resolve(name), libSha, open.resolve(bridgeName), bridgeSha));
 
+            if (MacAccessLists.isMacOsName(System.getProperty("os.name"))) {
+                accessListChecks(work, lib, libSha, bridge, bridgeSha);
+            }
+
             Path odd = Files.createDirectory(work.resolve("odd"));
             Files.createDirectory(odd.resolve(name));
             Files.createSymbolicLink(odd.resolve(bridgeName), bridge);
@@ -280,6 +290,28 @@ public final class FreshJvmProbe {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
         }
+    }
+
+    /** The owner and the mode of everything here are safe; only the access list is not. */
+    private static void accessListChecks(Path work, Path lib, String libSha, Path bridge, String bridgeSha)
+            throws Exception {
+        Path parent = Files.createDirectory(work.resolve("access-list"));
+        Path dir = Files.createDirectory(parent.resolve("dir"));
+        Path ownLib = Files.copy(lib, dir.resolve(lib.getFileName()));
+        Path ownBridge = Files.copy(bridge, dir.resolve(bridge.getFileName()));
+        for (Path target : List.of(ownLib, ownBridge, dir, parent)) {
+            String right = Files.isDirectory(target) ? "delete_child" : "write";
+            MacAccessListsTest.chmod("+a", "everyone allow " + right, target);
+            requireMessage(expect(SecurityException.class, "access list of " + target.getFileName(),
+                    () -> NativeLibraries.load(ownLib, libSha, ownBridge, bridgeSha)), "access list");
+            MacAccessListsTest.chmod("-N", target);
+        }
+        // With harmless entries the check goes on to the digest.
+        MacAccessListsTest.chmod("+a", "everyone deny delete", dir);
+        MacAccessListsTest.chmod("+a", "everyone allow read", ownLib);
+        requireMessage(expect(SecurityException.class, "digest after harmless entries",
+                () -> NativeLibraries.load(ownLib, "00".repeat(32), ownBridge, bridgeSha)), "digest");
+        MacAccessListsTest.chmod("-N", dir);
     }
 
     /**
