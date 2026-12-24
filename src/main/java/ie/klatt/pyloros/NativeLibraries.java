@@ -702,6 +702,8 @@ public final class NativeLibraries {
             // Linux reports a link as writable by everybody, so this refuses links there. macOS does not.
             checkChainPosix(dir);
             Path real = dir.toRealPath();
+            // Not a repetition, even if both paths are the same: it notices a directory that somebody
+            // swapped before removing their own access list entry.
             checkChainPosix(real);
             return real;
         } catch (IOException e) {

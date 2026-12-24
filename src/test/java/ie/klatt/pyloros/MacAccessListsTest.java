@@ -7,8 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.UserDefinedFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -92,6 +94,14 @@ class MacAccessListsTest {
         chmod("+a", "everyone deny delete", directory);
         chmod("+a", "everyone allow read,execute", file);
         MacAccessLists.check(List.of(directory, file));
+
+        // With an extended attribute, ls shows "@" after the mode and no longer "+".
+        Path marked = Files.createFile(directory.resolve("marked"));
+        Files.getFileAttributeView(marked, UserDefinedFileAttributeView.class)
+                .write("test", ByteBuffer.wrap(new byte[] {1}));
+        MacAccessLists.check(List.of(marked));
+        chmod("+a", "everyone allow write", marked);
+        assertThrows(SecurityException.class, () -> MacAccessLists.check(List.of(marked)));
 
         chmod("+a", "everyone allow add_file,file_inherit", directory);
         assertThrows(SecurityException.class, () -> MacAccessLists.check(List.of(directory)));

@@ -45,7 +45,8 @@ no matter for whom, so also one for `root` or the current account: `chmod -N <pa
 the list. An entry that cannot be read is refused, too, and so is everything if the program
 may not start `/bin/ls` or if it does not finish within 30 seconds. Entries that deny something
 pass: macOS puts one on every home directory. On Linux the mode is enough: its group part
-shows the most that a POSIX access list (`setfacl`) allows to other accounts.
+shows the most that a POSIX access list (`setfacl`) allows to other accounts. On a network
+volume the server can have rules of its own, which no check on this computer can see.
 
 On Linux the owner is compared by user ID, so a user without an account name, as in some
 containers, can own the libraries. The current user is the owner of `/proc/self`. On macOS,
