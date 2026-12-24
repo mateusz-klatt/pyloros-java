@@ -6,8 +6,13 @@
 #     when SYSTEM_DLLS_ONLY=ON (static CRT release builds)
 #  4. PE Load Config DependentLoadFlags == 0x0800 (LOAD_LIBRARY_SEARCH_SYSTEM32) when
 #     REQUIRE_DEPENDENT_LOAD_FLAG=ON (MSVC / clang-cl)
+#  5. No path of the sources (SOURCE_DIR) in the file, in any letter case, with / or with \
 if(NOT DEFINED MODULE)
     message(FATAL_ERROR "Expected -DMODULE=<path to pyloros_jni.dll>")
+endif()
+
+if(NOT DEFINED SOURCE_DIR OR SOURCE_DIR STREQUAL "")
+    message(FATAL_ERROR "Expected -DSOURCE_DIR=<path to the sources>")
 endif()
 
 get_filename_component(module_name "${MODULE}" NAME)
@@ -208,4 +213,14 @@ if(REQUIRE_DEPENDENT_LOAD_FLAG)
         message(FATAL_ERROR
             "Unexpected PE DependentLoadFlags in ${MODULE}: '0x${dep_load_flag_hex}' (expected 0x800 / LOAD_LIBRARY_SEARCH_SYSTEM32)")
     endif()
+endif()
+
+file(STRINGS "${MODULE}" module_strings)
+string(TOLOWER "${module_strings}" module_strings)
+string(REPLACE "\\" "/" module_strings "${module_strings}")
+string(TOLOWER "${SOURCE_DIR}" source_dir)
+string(REPLACE "\\" "/" source_dir "${source_dir}")
+string(FIND "${module_strings}" "${source_dir}" source_dir_position)
+if(NOT source_dir_position EQUAL -1)
+    message(FATAL_ERROR "The bridge contains the source path: ${SOURCE_DIR}")
 endif()
