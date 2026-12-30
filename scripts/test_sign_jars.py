@@ -64,6 +64,59 @@ class SigningTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "contents differ"):
             sj.main(["verify", *self.offline])
 
+    def test_jdk_verifies_only_the_embedded_chain_against_the_supplied_root(self):
+        def run(*cmd, check=True):
+            return subprocess.run(cmd, cwd=self.root, check=check, capture_output=True,
+                                  text=True, timeout=sj.TIMEOUT)
+
+        extensions = self.root / "certificate.cnf"
+        extensions.write_text(
+            "[req]\n"
+            "distinguished_name = subject\n"
+            "[subject]\n"
+            "CN = Pyloros test certificate\n"
+            "[ca]\n"
+            "basicConstraints = critical,CA:true\n"
+            "keyUsage = critical,keyCertSign,cRLSign\n"
+            "[signer]\n"
+            "basicConstraints = critical,CA:false\n"
+            "keyUsage = critical,digitalSignature\n"
+            "extendedKeyUsage = codeSigning\n",
+            encoding="ascii",
+        )
+        run("openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+            "-days", "1", "-subj", "/CN=Pyloros test root", "-keyout", "root.key",
+            "-out", "root.pem", "-config", str(extensions), "-extensions", "ca")
+        for serial, (name, issuer, role) in enumerate((
+            ("ca2", "root", "ca"),
+            ("ca1", "ca2", "ca"),
+            ("leaf", "ca1", "signer"),
+        ), start=2):
+            run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+                "-config", str(extensions), "-subj", f"/CN=Pyloros test {name}", "-keyout", f"{name}.key",
+                "-out", f"{name}.csr")
+            run("openssl", "x509", "-req", "-in", f"{name}.csr", "-CA", f"{issuer}.pem",
+                "-CAkey", f"{issuer}.key", "-set_serial", str(serial), "-days", "1",
+                "-sha256", "-extfile", str(extensions), "-extensions", role,
+                "-out", f"{name}.pem")
+
+        run("openssl", "pkcs12", "-export", "-inkey", "leaf.key", "-in", "leaf.pem",
+            "-name", "test", "-out", "signer.p12", "-passout", "pass:disposable")
+        chain = self.root / "chain.pem"
+        leaf_and_ca1 = (self.root / "leaf.pem").read_bytes() + (self.root / "ca1.pem").read_bytes()
+        chain.write_bytes(leaf_and_ca1)
+        verify_chain = ("java", str(sj.SCRIPT_DIR / "VerifyJarSignerChain.java"), "root.pem")
+        sign = ("jarsigner", "-keystore", "signer.p12", "-storepass", "disposable",
+                "-certchain", str(chain), "-sigalg", "SHA256withRSA", "-digestalg", "SHA-256")
+        run(*sign, "-signedjar", "incomplete.jar", str(self.inputs[0]), "test")
+        rejected = run(*verify_chain, "incomplete.jar", check=False)
+        self.assertNotEqual(0, rejected.returncode)
+        self.assertIn("CertPathValidatorException", rejected.stderr)
+
+        chain.write_bytes(leaf_and_ca1 + (self.root / "ca2.pem").read_bytes())
+        run(*sign, "-signedjar", "complete.jar", str(self.inputs[0]), "test")
+        run(*verify_chain, "complete.jar")
+
     def test_validate_all_inputs_before_provider_access(self):
         last = self.inputs[-1]
         with patch.object(sj.jdk, "_run_tool") as command:
@@ -93,6 +146,10 @@ class SigningTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
                     sj.main(["sign", *self.live])
                 path.write_bytes(old)
+            for certificate in ("CERTUM_CROSS_CA", "CERTUM_OLD_ROOT"):
+                with patch.object(sj, certificate, self.der), \
+                        self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
+                    sj.main(["sign", *self.live])
             with self.assertRaisesRegex(SystemExit, "thumbprint"):
                 sj.main(["verify", *self.common, "--thumbprint", "012"])
             with self.assertRaisesRegex(SystemExit, "live provider"):
@@ -108,6 +165,7 @@ class SigningTests(unittest.TestCase):
     def test_live_session_isolated_from_verification(self):
         sessions = []
         calls = []
+        signed = []
 
         def provider(name, cmd, *, env, timeout, disposable_signer=False):
             calls.append(name)
@@ -126,6 +184,13 @@ class SigningTests(unittest.TestCase):
                 for flag, value in (("-tsa", sj.jdk.DEFAULT_TSA_URL), ("-sigfile", "PYLOROS"),
                                     ("-sigalg", "SHA256withRSA"), ("-digestalg", "SHA-256")):
                     self.assertEqual(cmd[cmd.index(flag) + 1], value)
+                chain = Path(cmd[cmd.index("-certchain") + 1]).read_text(encoding="ascii")
+                self.assertEqual(
+                    [PEM.strip(), ssl.DER_cert_to_PEM_cert(self.der.read_bytes()).strip(),
+                     ssl.DER_cert_to_PEM_cert(sj.CERTUM_CROSS_CA.read_bytes()).strip()],
+                    sj.jdk.PEM_CERT_RE.findall(chain),
+                )
+                signed.append(cmd[-2])
                 with zipfile.ZipFile(cmd[-2], "a") as archive:
                     for item in archive.infolist():
                         self.assertEqual(item.create_system, 0)
@@ -133,6 +198,10 @@ class SigningTests(unittest.TestCase):
                         archive.writestr(entry, b"synthetic")
                 return "jar signed.\n"
             self.assertFalse({"CERTUM_OTP", "CERTUM_EMAIL", "XDG_RUNTIME_DIR"} & env.keys())
+            if name == "JAR signer chain with the older Certum root":
+                self.assertEqual(["java", str(sj.SCRIPT_DIR / "VerifyJarSignerChain.java"),
+                                  str(sj.CERTUM_OLD_ROOT), *signed], cmd)
+                return ""
             if name == "keytool":
                 return f"Signer #1:\nCertificate #1:\n{PEM}\nTimestamp:\n{PEM}"
             self.assertIn("-strict", cmd)
@@ -147,6 +216,7 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(1, len(set(sessions)))
         self.assertFalse(Path(sessions[0]).exists())
         self.assertEqual(8, calls.count("jarsigner -verify"))
+        self.assertEqual(1, calls.count("JAR signer chain with the older Certum root"))
 
     def test_strict_verification_rejects_missing_timestamp_second_signer_or_wrong_pin(self):
         source = self.inputs[0]

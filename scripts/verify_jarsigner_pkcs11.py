@@ -189,9 +189,12 @@ def _run_tool(
 ) -> str:
     # The JVM can resolve user.home from the OS account instead of HOME.
     home = ["-J-Duser.home=" + env["HOME"]] if env.get("HOME") else []
+    options = [*JDK_LOCALE, *home]
+    if Path(cmd[0]).name in ("java", "java.exe"):
+        options = [option.removeprefix("-J") for option in options]
     try:
         result = subprocess.run(
-            [cmd[0], *JDK_LOCALE, *home, *cmd[1:]],
+            [cmd[0], *options, *cmd[1:]],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,

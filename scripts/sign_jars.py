@@ -18,7 +18,8 @@ import sys
 import tempfile
 import zipfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
 import verify_jarsigner_pkcs11 as jdk
 from upload_central_bundle import expected_release_files, require_regular_file, sha256_file
 
@@ -27,6 +28,10 @@ SIGNATURES = {"META-INF/PYLOROS.SF", "META-INF/PYLOROS.RSA"}
 SIGNATURE_RE = re.compile(r"META-INF/(?:[^/]*\.(?:SF|RSA|DSA|EC)|SIG-[^/]*)", re.I)
 PASSWORD = "PYLOROS_DISPOSABLE_STOREPASS"
 TIMEOUT = jdk.DEFAULT_TIMEOUT_SECONDS
+CERTUM_CROSS_CA = SCRIPT_DIR / "certificates/ctnca-ctnca2.der"
+CERTUM_CROSS_CA_SHA256 = "08e7eac998a62c4155cc4cbc5eda32f5b41a12c012f29ab3433bd366348149f0"
+CERTUM_OLD_ROOT = SCRIPT_DIR / "certificates/ctnca.der"
+CERTUM_OLD_ROOT_SHA256 = "5c58468d55f58e497e743982d2b50010b6d165374acf83a7d4a32db768c4408e"
 
 
 def jars(directory: Path, version: str) -> list[Path]:
@@ -107,6 +112,8 @@ def live_signer(args, work: Path, env: dict[str, str]) -> tuple[list[str], str]:
         raise ValueError("Live signing requires the provider, DER intermediate and both SHA-256 digests")
     check_digest(args.pkcs11_lib, args.pkcs11_sha256)
     check_digest(args.cert_chain, args.cert_chain_sha256)
+    check_digest(CERTUM_CROSS_CA, CERTUM_CROSS_CA_SHA256)
+    check_digest(CERTUM_OLD_ROOT, CERTUM_OLD_ROOT_SHA256)
     if b"-----BEGIN" in args.cert_chain.read_bytes():
         raise ValueError("Expected the pinned DER intermediate")
     cfg = work / "pkcs11.cfg"
@@ -119,7 +126,10 @@ def live_signer(args, work: Path, env: dict[str, str]) -> tuple[list[str], str]:
                XDG_RUNTIME_DIR=str(work), PYLOROS_PKCS11_PIN="none")
     chain = jdk._prepare_cert_chain_pem(args.cert_chain, work, keytool_bin="keytool", cfg_path=cfg,
                                         alias=jdk.DEFAULT_ALIAS, child_env=env, timeout=TIMEOUT)
-    check_leaf(chain.read_text(encoding="ascii"), args.thumbprint)
+    chain_pem = chain.read_text(encoding="ascii")
+    check_leaf(chain_pem, args.thumbprint)
+    cross_signed_ca = ssl.DER_cert_to_PEM_cert(CERTUM_CROSS_CA.read_bytes())
+    chain.write_text(chain_pem + cross_signed_ca, encoding="ascii")
     return ["-keystore", "NONE", "-storetype", "PKCS11", "-storepass:env", "PYLOROS_PKCS11_PIN",
             "-addprovider", "SunPKCS11", "-providerArg", str(cfg), "-certchain", str(chain),
             "-tsa", jdk.DEFAULT_TSA_URL, "-tsadigestalg", "SHA-256"], jdk.DEFAULT_ALIAS
@@ -166,6 +176,11 @@ def verify(pairs: list[tuple[Path, Path]], work: Path, env: dict[str, str],
         if certificate is None and "Timestamp:" not in certs.splitlines():
             raise ValueError(f"{target.name}: missing trusted timestamp")
         check_leaf(certs, thumbprint)
+    if certificate is None:
+        check_digest(CERTUM_OLD_ROOT, CERTUM_OLD_ROOT_SHA256)
+        jdk._run_tool("JAR signer chain with the older Certum root",
+                      ["java", str(SCRIPT_DIR / "VerifyJarSignerChain.java"), str(CERTUM_OLD_ROOT),
+                       *(str(target) for _, target in pairs)], env=env, timeout=TIMEOUT)
 
 
 def sign(args, work: Path, env: dict[str, str], sources: list[Path], staged: Path) -> Path | None:
