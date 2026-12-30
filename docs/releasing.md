@@ -203,10 +203,15 @@ GPG key to sign those exact bytes and the POM, without running Maven again.
 
 Starting with 1.3.1, the release workflow runs `jarsigner` on all eight JARs.
 The signer runs in a separate job with the pinned PKCS#11 provider and
-intermediate certificate. It requests a SHA-256 timestamp for each signature.
+intermediate certificates, including the cross-signed Certum Trusted Network
+CA 2. It requests a SHA-256 timestamp for each signature.
 Both the signer and the publishing job check the full set against the original
 unsigned payloads and verify the Certum leaf thumbprint pinned in
-`EXPECTED_WINDOWS_THUMBPRINT`. The POM receives only the detached signature.
+`EXPECTED_WINDOWS_THUMBPRINT`. They also validate the embedded signer and
+timestamp chains with only the older Certum Trusted Network CA as a trust
+anchor. The
+[Certum certificate repository](https://www.certum.eu/en/cert_expertise_root_certificates/)
+publishes both pinned certificates. The POM receives only the detached signature.
 
 For an independent check, run the following commands on each downloaded JAR.
 
@@ -217,9 +222,15 @@ gpg --verify FILE.jar.asc FILE.jar
 ```
 
 Check the certificate fingerprint and timestamp, then verify the GPG signing
-key against the published release key. A dry run of a release version uses
-a disposable, locally trusted test certificate without a timestamp. SNAPSHOT
-rehearsals check detached signatures only.
+key against the published release key. On some JDKs, including Homebrew
+OpenJDK 17 on macOS, releases 1.3.2 and 1.4.0 can report
+`PKIX path building failed` because their JAR signer chains omit the
+cross-signed Certum Trusted Network CA 2. Use a JDK whose trust store
+contains Certum Trusted Network CA 2 to verify these already published JARs.
+
+A dry run of a release version uses a disposable, locally trusted test
+certificate without a timestamp. SNAPSHOT rehearsals check detached
+signatures only.
 
 ## Checking JAR signing separately
 
