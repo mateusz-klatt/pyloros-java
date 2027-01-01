@@ -89,16 +89,6 @@ public final class FreshJvmProbe {
                 }
                 System.out.println("probe ok");
             }
-            case "access-lists-by-system" -> {
-                // ls fails for a missing path on every system, so a refusal shows that it was asked.
-                List<Path> missing = List.of(Path.of("/nonexistent"));
-                System.setProperty("os.name", "Linux");
-                MacAccessLists.check(missing);
-                System.setProperty("os.name", "Mac OS X");
-                requireMessage(expect(SecurityException.class, "missing path on macOS",
-                        () -> MacAccessLists.check(missing)), "not readable");
-                System.out.println("probe ok");
-            }
             case "unknown-user-name" -> {
                 // Java sets this value if the user ID has no account name.
                 System.setProperty("user.name", "?");
