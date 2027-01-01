@@ -134,6 +134,3 @@ part of the system. On Linux and macOS it may also need `libpyloros`, from its o
 directory. On Linux the system has to look up all functions when it loads the bridge, so
 that a library loaded later cannot take their place. The bridge must not contain the path of the
 sources either.
-
-What is not checked or tested yet is in
-[issue 53](https://github.com/mateusz-klatt/pyloros-java/issues/53).
