@@ -87,6 +87,11 @@ both paths and the digest of `pyloros.dll` from Java and checks:
   `TrustedInstaller`, which owns `C:\` and `C:\Program Files`. They are compared by their
   ID, because the names depend on the language of Windows. A missing permission list, an
   entry of an unknown kind and any error while reading also mean no.
+
+  An installer for all users should put both libraries into their own directory, give it and
+  the files to the group `Administrators`, and leave nobody else a right to change them. If
+  an administrator copies the files by hand instead, they can belong to that one account, and
+  the loader refuses them for everybody else.
 - **Digest.** The SHA-256 of `pyloros.dll` is computed again, from the file that the bridge
   holds open.
 - **Load.** The process has not loaded a library from this path before. Windows looks for
