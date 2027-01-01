@@ -1,11 +1,14 @@
 package ie.klatt.pyloros;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -15,11 +18,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Real loads on Linux and macOS: files of another account, and a link above the libraries. */
+/** What the loader accepts on Linux and macOS: owners, writable directories, links and path forms. */
 @Tag("mock") // the probe opens a config path that only the test double accepts
 @DisabledOnOs(OS.WINDOWS)
 class PosixLocationTest {
@@ -91,6 +95,63 @@ class PosixLocationTest {
         }
         setMode(parent, "rwxrwxrwx");
         assertEquals("probe ok", probe("expect-refuse", behindLink, WRITABLE));
+    }
+
+    @Test
+    void refusesAWritableDirectoryHigherUp() throws Exception {
+        setMode(scratch, "rwxrwxrwx");
+        assertEquals("probe ok", probe("expect-refuse", dir, WRITABLE));
+    }
+
+    @Test
+    void refusesALinkThatOthersCanReplace() throws Exception {
+        Path open = Files.createDirectory(scratch.resolve("open"));
+        Path behindLink = Files.createSymbolicLink(open.resolve("link"), parent).resolve("lib");
+        setMode(open, "rwxrwxrwx");
+        // Everything behind the link is safe, but not the directory that holds it.
+        assertEquals("probe ok", probe("expect-refuse", behindLink, WRITABLE));
+    }
+
+    @Test
+    void refusesALinkInPlaceOfTheDirectory() throws Exception {
+        Path link = Files.createSymbolicLink(scratch.resolve("link"), dir);
+        assertEquals("probe ok", probe("expect-refuse", link, "library directory is not a directory"));
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC) // Linux refuses the link
+    void loadsTheFilesThatItChecked() throws Exception {
+        Path behindLink = Files.createSymbolicLink(scratch.resolve("link"), parent).resolve("lib");
+        List<String> loaded = new ArrayList<>();
+        var ops = (NativeLibraries.Ops) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {NativeLibraries.Ops.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("isWindows")) {
+                        return false;
+                    }
+                    assertEquals("loadLibrary", method.getName());
+                    loaded.add((String) args[0]);
+                    if (loaded.size() == 2) {
+                        throw new IllegalStateException("both files are known, nothing was loaded");
+                    }
+                    return null;
+                });
+        var loader = new NativeLibraries.Loader(ops);
+        assertThrows(IllegalStateException.class, () -> load(loader, behindLink));
+        assertEquals(List.of(library.toRealPath().toString(), bridge.toRealPath().toString()), loaded);
+    }
+
+    @Test
+    void acceptsOnlyAbsoluteAndNormalizedPaths() {
+        var loader = new NativeLibraries.Loader(NativeLibraries.DEFAULT_OPS);
+        // Both paths have the same fault, so the other checks cannot notice it.
+        for (Path directory : List.of(Path.of(""), dir.resolve("..").resolve(dir.getFileName()))) {
+            assertThrows(IllegalArgumentException.class, () -> load(loader, directory));
+        }
+    }
+
+    private void load(NativeLibraries.Loader loader, Path directory) throws Exception {
+        loader.load(directory.resolve(library.getFileName()), TestNatives.sha256(library),
+                directory.resolve(bridge.getFileName()), TestNatives.sha256(bridge));
     }
 
     private static void setMode(Path path, String mode) throws Exception {
