@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Base64;
+import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -67,7 +67,7 @@ class WindowsAclTest extends WindowsLibraryCopy {
                 // SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, no DACL.
                 + "$rc = $t::SetNamedSecurityInfoW($env:PYLOROS_ACL_TARGET, 1, 4, 0, 0, 0, 0);"
                 + "if ($rc -ne 0) { throw \"SetNamedSecurityInfoW failed: $rc\" }";
-        runPowerShell(script, library, "");
+        FreshJvmTest.runPowerShell(script, Map.of("PYLOROS_ACL_TARGET", library.toString()));
         String listing = FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
                 library.toString()).output();
         assertTrue(listing.contains("No permissions are set"), listing);
@@ -94,7 +94,8 @@ class WindowsAclTest extends WindowsLibraryCopy {
                 + "{ throw \"SDDL refused: $sddl\" }"
                 // DACL_SECURITY_INFORMATION
                 + "if (-not $t::SetFileSecurityW($p, 4, $d)) { throw 'SetFileSecurityW failed' }";
-        runPowerShell(script, path(object), entry);
+        FreshJvmTest.runPowerShell(script, Map.of(
+                "PYLOROS_ACL_TARGET", path(object).toString(), "PYLOROS_ACL_ENTRY", entry));
         Path saved = scratch.resolve("saved-acl");
         FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
                 path(object).toString(), "/save", saved.toString());
@@ -106,16 +107,5 @@ class WindowsAclTest extends WindowsLibraryCopy {
     private void grant(String object, String rights) throws Exception {
         FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
                 path(object).toString(), "/grant", EVERYONE + ":" + rights);
-    }
-
-    private static void runPowerShell(String script, Path target, String entry) throws Exception {
-        ProcessBuilder command = new ProcessBuilder(
-                FreshJvmTest.system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile",
-                "-NonInteractive", "-EncodedCommand", Base64.getEncoder().encodeToString(
-                        script.getBytes(StandardCharsets.UTF_16LE)));
-        command.environment().put("PYLOROS_ACL_TARGET", target.toString());
-        command.environment().put("PYLOROS_ACL_ENTRY", entry);
-        FreshJvmTest.WinToolResult result = FreshJvmTest.execWinTool(true, command);
-        assertEquals(0, result.exitCode(), result.output());
     }
 }
