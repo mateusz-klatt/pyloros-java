@@ -53,7 +53,7 @@ class MacAccessListsTest {
     })
     void refusesEveryRightToChange(String rights) {
         assertTrue(MacAccessLists.allowsChanges(" 0: " + ID + " allow " + rights));
-        assertTrue(MacAccessLists.allowsChanges(" 3: " + ID + " inherited allow " + rights));
+        assertTrue(MacAccessLists.allowsChanges(" 10: " + ID + " inherited allow " + rights));
     }
 
     @ParameterizedTest

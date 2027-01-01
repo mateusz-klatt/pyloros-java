@@ -53,6 +53,15 @@ containers, can own the libraries. The current user is the owner of `/proc/self`
 and on Linux without `/proc`, the account names are compared, and the current one comes
 from the system property `user.name`.
 
+**What remains on macOS:** the loader does not notice two things.
+
+- A volume can be mounted so that it ignores owners (`noowners`, usual for external disks).
+  All files on it then seem to belong to the current account. Keep the libraries on a volume
+  that respects owners.
+- If the program was started with `DYLD_LIBRARY_PATH`, the system first looks in those
+  directories for a library with the same file name, and loads it without any check. Start
+  the program without this variable.
+
 ## On Windows
 
 The bridge does not import `pyloros.dll`, and Java loads only the bridge. The bridge then
@@ -134,6 +143,3 @@ part of the system. On Linux and macOS it may also need `libpyloros`, from its o
 directory. On Linux the system has to look up all functions when it loads the bridge, so
 that a library loaded later cannot take their place. The bridge must not contain the path of the
 sources either.
-
-What is not checked or tested yet is in
-[issue 53](https://github.com/mateusz-klatt/pyloros-java/issues/53).
