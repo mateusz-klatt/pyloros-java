@@ -89,13 +89,17 @@ static int copy_bytes(JNIEnv *env, jbyteArray src, uint8_t **data, uint32_t *siz
     if (n <= 0 || (uint32_t)n > max)
         return 0;
     uint8_t *buf = (uint8_t *)malloc((size_t)n);
+    /* GCOVR_EXCL_START: a test cannot make malloc fail. */
     if (buf == NULL)
         return 0;
+    /* GCOVR_EXCL_STOP */
     (*env)->GetByteArrayRegion(env, src, 0, n, (jbyte *)buf);
+    /* GCOVR_EXCL_START: the range is inside the array, so the JVM does not refuse it. */
     if ((*env)->ExceptionCheck(env)) {
         free(buf);
         return 0;
     }
+    /* GCOVR_EXCL_STOP */
     *data = buf;
     *size = (uint32_t)n;
     return 1;
@@ -160,8 +164,10 @@ static jint JNICALL j_attempt_start(JNIEnv *env, jclass cls, jlong client, jint 
     if (!copy_bytes(env, account, &acct, &acct_size, 256))
         goto done;
     (*env)->GetIntArrayRegion(env, profiles, 0, count, prof);
+    /* GCOVR_EXCL_START: the range is inside the array, so the JVM does not refuse it. */
     if ((*env)->ExceptionCheck(env))
         goto done;
+    /* GCOVR_EXCL_STOP */
     for (jsize i = 0; i < count; ++i) {
         jbyteArray pem = (jbyteArray)(*env)->GetObjectArrayElement(env, pems, i);
         uint32_t size = 0;
@@ -404,7 +410,7 @@ static int library_is_next_to_bridge(void)
 
     Dl_info bridge;
     char bridge_path[PATH_MAX] = "";
-    if (dladdr(methods, &bridge) != 0)
+    if (dladdr(methods, &bridge) != 0) /* GCOVR_EXCL_BR_LINE: the table is always inside this bridge. */
         snprintf(bridge_path, sizeof bridge_path, "%s", bridge.dli_fname);
     char path[sizeof bridge_path + sizeof LIBRARY_FILE];
     snprintf(path, sizeof path, "%s/" LIBRARY_FILE, dirname(bridge_path));
@@ -422,18 +428,20 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     (void)reserved;
     JNIEnv *env = NULL;
+    /* GCOVR_EXCL_START: the JVM calls this on an attached thread, and Java 17 has JNI 1.8. */
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK)
         return JNI_ERR;
+    /* GCOVR_EXCL_STOP */
 #ifndef _WIN32
     if (!library_is_next_to_bridge()) {
         jclass error = (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError");
-        if (error != NULL)
+        if (error != NULL) /* GCOVR_EXCL_BR_LINE: every JVM has this class. */
             (*env)->ThrowNew(env, error, "the process does not use the " LIBRARY_FILE
                              " next to the bridge; it may have loaded another one before");
         return JNI_ERR;
     }
     uint32_t v = pyloros_abi_version();
-    if ((v >> 16) != (REQUIRED_ABI >> 16) || v < REQUIRED_ABI)
+    if (v < REQUIRED_ABI || (v >> 16) != (REQUIRED_ABI >> 16))
         return JNI_ERR;
 #endif
     jclass cls = (*env)->FindClass(env, PYLOROS_JNI_CLASS);
