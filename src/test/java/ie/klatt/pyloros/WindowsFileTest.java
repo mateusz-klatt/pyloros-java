@@ -40,7 +40,7 @@ class WindowsFileTest extends WindowsLibraryCopy {
         try {
             // The files are readable through the link, so only its target can be the reason.
             assertEquals(TestNatives.sha256(library), TestNatives.sha256(link.resolve("pyloros.dll")));
-            assertEquals("probe ok", probe("win-expect-refuse", link, "UNC and device paths are refused"));
+            assertEquals("probe ok", probe("expect-refuse", link, "UNC and device paths are refused"));
         } finally {
             Files.delete(link);
         }
@@ -54,7 +54,7 @@ class WindowsFileTest extends WindowsLibraryCopy {
         try {
             Files.copy(library, installed.resolve("pyloros.dll"));
             Files.copy(bridge, installed.resolve("pyloros_jni.dll"));
-            assertEquals("probe ok", probe("win-expect-allow", installed));
+            assertEquals("probe ok", probe("expect-allow", installed));
         } finally {
             FreshJvmTest.deleteWindowsScratch(installed);
         }

@@ -35,7 +35,7 @@ abstract class WindowsLibraryCopy {
         // Protected file DACLs: a change on a directory must not reach the files.
         TestNatives.restrictWindowsKeyFile(library);
         TestNatives.restrictWindowsKeyFile(bridge);
-        assertEquals("probe ok", probe("win-expect-allow"));
+        assertEquals("probe ok", probe("expect-allow"));
     }
 
     @AfterEach
