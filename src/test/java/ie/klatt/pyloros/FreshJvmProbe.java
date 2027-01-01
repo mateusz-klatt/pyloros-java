@@ -84,7 +84,7 @@ public final class FreshJvmProbe {
             }
             case "bridge-alone" -> {
                 // The system looks for the library by its name and finds the one that is loaded already.
-                System.load(lib.toString());
+                System.load(TestNatives.library().toString());
                 requireMessage(expect(UnsatisfiedLinkError.class, "bridge without a library next to it",
                         () -> System.load(args[1])), "next to the bridge; it may have loaded another one before");
                 System.out.println("probe ok");
@@ -96,7 +96,7 @@ public final class FreshJvmProbe {
                 try (URLClassLoader other = new URLClassLoader(classPath, ClassLoader.getPlatformClassLoader())) {
                     Method load = other.loadClass(FreshJvmProbe.class.getName()).getMethod("load", String.class);
                     Throwable refusal = expect(InvocationTargetException.class, "bridge without its class",
-                            () -> load.invoke(null, bridge.toString())).getCause();
+                            () -> load.invoke(null, TestNatives.bridge().toString())).getCause();
                     if (!refusal.getClass().getName().equals(args[2])) {
                         fail("refused for another reason: " + refusal);
                     }
