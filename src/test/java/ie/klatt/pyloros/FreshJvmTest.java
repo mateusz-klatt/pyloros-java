@@ -10,9 +10,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import javax.tools.ToolProvider;
@@ -90,6 +92,16 @@ class FreshJvmTest {
     @Test
     void loaderRefusesUnsafePathsAndBadDigests() throws Exception {
         assertEquals("probe ok", run("loader-checks", null));
+    }
+
+    @Test
+    void refusesToLoadWithoutSha256() throws Exception {
+        assertEquals("probe ok", run("no-sha256", null));
+    }
+
+    @Test
+    void releasesANativeHandleOnce() throws Exception {
+        assertEquals("probe ok", run("release-once", null));
     }
 
     @Test
@@ -288,6 +300,16 @@ class FreshJvmTest {
             assertEquals(0, p.exitValue(), tool + " failed: " + out);
         }
         return new WinToolResult(p.exitValue(), out);
+    }
+
+    /** Values go into the environment, so neither the script nor a command line shows them. */
+    static String runPowerShell(String script, Map<String, String> environment)
+            throws IOException, InterruptedException {
+        ProcessBuilder command = new ProcessBuilder(
+                system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive",
+                "-EncodedCommand", Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE)));
+        command.environment().putAll(environment);
+        return execWinTool(true, command).output();
     }
 
     static void deleteWindowsScratch(Path scratch) {

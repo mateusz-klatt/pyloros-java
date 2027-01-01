@@ -102,6 +102,15 @@ class ValuesTest {
     }
 
     @Test
+    void acceptsEveryMinorVersionOfAbiOneOnly() {
+        NativeLibraries.requireAbi(0x00010000);
+        NativeLibraries.requireAbi(0x00010007);
+        for (int version : new int[] {0, 5, 0x00020000, -1}) {
+            assertThrows(UnsatisfiedLinkError.class, () -> NativeLibraries.requireAbi(version));
+        }
+    }
+
+    @Test
     void nativeHandleRejectsInvalidTokens() {
         assertThrows(IllegalArgumentException.class, () -> new NativeHandle(0, false));
         assertThrows(IllegalArgumentException.class, () -> new NativeHandle(-5, true));

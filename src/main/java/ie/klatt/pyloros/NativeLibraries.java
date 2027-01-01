@@ -449,10 +449,7 @@ public final class NativeLibraries {
             verifyPosix(realBridge, bridgeDigest);
             ops.loadLibrary(realLibrary.toString());
             ops.loadLibrary(realBridge.toString());
-            int v = NativeApi.abiVersion();
-            if ((v >>> 16) != (Abi.VERSION_1_0 >>> 16) || (v & 0xffff) < (Abi.VERSION_1_0 & 0xffff)) {
-                throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
-            }
+            requireAbi(NativeApi.abiVersion());
         }
 
         private void loadWindows(Path library, byte[] libDigest, Path bridge, byte[] bridgeDigest) {
@@ -568,6 +565,13 @@ public final class NativeLibraries {
         }
     }
 
+    /** {@code JNI_OnLoad} has checked the same. Every minor version of ABI 1 is enough. */
+    static void requireAbi(int version) {
+        if ((version >>> 16) != (Abi.VERSION_1_0 >>> 16)) {
+            throw new UnsatisfiedLinkError("unsupported Pyloros ABI");
+        }
+    }
+
     static boolean isWindowsOsName(String osName) {
         return osName != null && osName.toLowerCase(Locale.ROOT).startsWith("windows");
     }
@@ -656,8 +660,7 @@ public final class NativeLibraries {
             Object[] constants = Class.forName(className).getEnumConstants();
             if (constants != null) {
                 for (Object c : constants) {
-                    if (c instanceof Enum<?> e && c instanceof OpenOption opt
-                            && e.name().equals(constantName)) {
+                    if (c instanceof OpenOption opt && ((Enum<?>) c).name().equals(constantName)) {
                         return opt;
                     }
                 }
@@ -723,13 +726,18 @@ public final class NativeLibraries {
     }
 
     private static void checkNotWritableByOthers(Path p) throws IOException {
+        checkNotWritableByOthers(p, Path.of("/proc/self"));
+    }
+
+    /** For {@code process} see {@link #isOwnerTrusted}. */
+    static void checkNotWritableByOthers(Path p, Path process) throws IOException {
         PosixFileAttributeView view = Files.getFileAttributeView(p, PosixFileAttributeView.class,
                 LinkOption.NOFOLLOW_LINKS);
         if (view == null) {
             throw new SecurityException("POSIX file attributes are unavailable");
         }
         PosixFileAttributes a = view.readAttributes();
-        if (!isOwnerTrusted(p, a.owner().getName(), Path.of("/proc/self"))) {
+        if (!isOwnerTrusted(p, a.owner().getName(), process)) {
             throw new SecurityException("library location has an untrusted owner");
         }
         Set<PosixFilePermission> perms = a.permissions();

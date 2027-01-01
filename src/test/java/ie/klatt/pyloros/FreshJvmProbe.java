@@ -4,16 +4,20 @@ import java.io.IOException;
 import java.lang.ref.Reference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.Provider;
+import java.security.Security;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -26,8 +30,6 @@ public final class FreshJvmProbe {
     private FreshJvmProbe() {}
 
     public static void main(String[] args) throws Exception {
-        Path lib = TestNatives.library();
-        Path bridge = TestNatives.bridge();
         Path mockConfig = Path.of(TestNatives.windows() ? "C:\\pyloros\\remote.conf" : "/etc/pyloros/remote.conf");
         switch (args[0]) {
             case "abi-reject" -> {
@@ -53,7 +55,9 @@ public final class FreshJvmProbe {
                     // not loaded yet
                 }
                 try {
-                    NativeLibraries.load(lib, "00".repeat(32), bridge, TestNatives.sha256(bridge));
+                    Path bridge = TestNatives.bridge();
+                    NativeLibraries.load(TestNatives.library(), "00".repeat(32),
+                            bridge, TestNatives.sha256(bridge));
                     fail("loaded with a wrong digest");
                 } catch (SecurityException expected) {
                     // digest mismatch, nothing loaded
@@ -63,7 +67,30 @@ public final class FreshJvmProbe {
                 System.out.println("probe ok");
             }
             case "loader-checks" -> {
-                loaderChecks(lib, bridge);
+                loaderChecks(TestNatives.library(), TestNatives.bridge());
+                System.out.println("probe ok");
+            }
+            case "no-sha256" -> {
+                // Before the providers go: on Windows this copies the files.
+                Path lib = TestNatives.library();
+                Path bridge = TestNatives.bridge();
+                for (Provider provider : Security.getProviders()) {
+                    Security.removeProvider(provider.getName());
+                }
+                String digest = "00".repeat(32);
+                requireMessage(expect(IllegalStateException.class, "load without SHA-256",
+                        () -> NativeLibraries.load(lib, digest, bridge, digest)), "SHA-256");
+                expect(IllegalStateException.class, "open after the refusal",
+                        () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
+            case "release-once" -> {
+                // Nothing is loaded here, so every native call fails. The second run must not make one.
+                for (boolean client : new boolean[] {true, false}) {
+                    NativeHandle handle = new NativeHandle(1, client);
+                    expect(UnsatisfiedLinkError.class, "first release", handle::run);
+                    handle.run();
+                }
                 System.out.println("probe ok");
             }
             case "unknown-user-name" -> {
@@ -83,7 +110,7 @@ public final class FreshJvmProbe {
             }
             case "bridge-alone" -> {
                 // The system looks for the library by its name and finds the one that is loaded already.
-                System.load(lib.toString());
+                System.load(TestNatives.library().toString());
                 requireMessage(expect(UnsatisfiedLinkError.class, "bridge without a library next to it",
                         () -> System.load(args[1])), "next to the bridge; it may have loaded another one before");
                 System.out.println("probe ok");
@@ -95,7 +122,7 @@ public final class FreshJvmProbe {
                 try (URLClassLoader other = new URLClassLoader(classPath, ClassLoader.getPlatformClassLoader())) {
                     Method load = other.loadClass(FreshJvmProbe.class.getName()).getMethod("load", String.class);
                     Throwable refusal = expect(InvocationTargetException.class, "bridge without its class",
-                            () -> load.invoke(null, bridge.toString())).getCause();
+                            () -> load.invoke(null, TestNatives.bridge().toString())).getCause();
                     if (!refusal.getClass().getName().equals(args[2])) {
                         fail("refused for another reason: " + refusal);
                     }
@@ -122,6 +149,15 @@ public final class FreshJvmProbe {
                 Path candBridge = Path.of(args[3]);
                 String bridgeSha = args[4];
                 NativeLibraries.load(candLib, libSha, candBridge, bridgeSha);
+                RemoteClient.open(mockConfig).close();
+                System.out.println("probe ok");
+            }
+            case "win-normal-user" -> {
+                // Only an administrator can write there, so this account is a normal user.
+                Path directory = Path.of(args[1]).getParent();
+                expect(AccessDeniedException.class, "a new file in " + directory,
+                        () -> Files.createFile(directory.resolve("new-file")));
+                loadCopy(args);
                 RemoteClient.open(mockConfig).close();
                 System.out.println("probe ok");
             }
@@ -277,6 +313,12 @@ public final class FreshJvmProbe {
                         dir.resolve("missing").resolve(bridgeName), bridgeSha));
         expect(SecurityException.class, "parent is a file",
                 () -> NativeLibraries.load(lib.resolve(name), libSha, lib.resolve(bridgeName), bridgeSha));
+
+        // The modules of the JDK are a file system without owners and modes.
+        Path modules = Path.of(URI.create("jrt:/java.base"));
+        requireMessage(expect(SecurityException.class, "another file system",
+                () -> NativeLibraries.load(modules.resolve(name), libSha, modules.resolve(bridgeName), bridgeSha)),
+                "POSIX file attributes are unavailable");
 
         // Scratch directories next to the build output, which is not writable by others.
         Path work = Files.createTempDirectory(dir.getParent(), "probe");
