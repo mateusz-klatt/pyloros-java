@@ -173,9 +173,10 @@ class NativeApiTest {
     private static long attemptWithPrompt(String account) {
         long attempt = startedAttempt(ascii(account));
         int[] result = new int[4];
-        do {
+        // The test double needs only a few polls. The limit turns an endless wait into a failed test.
+        for (int polls = 0; polls < 10 && result[0] != Abi.PROMPT; polls++) {
             assertEquals(Abi.OK, NativeApi.attemptPoll(attempt, result));
-        } while (result[0] == Abi.PENDING);
+        }
         assertEquals(Abi.PROMPT, result[0]);
         return attempt;
     }
