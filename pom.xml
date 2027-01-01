@@ -41,9 +41,6 @@
     <!-- Directory with libpyloros and the JNI bridge built by native/CMakeLists.txt. -->
     <pyloros.nativeDir>${project.basedir}/build/native</pyloros.nativeDir>
     <junit.version>5.11.4</junit.version>
-    <!-- Coverage floor for mvn verify; raised to the measured value, never lowered silently. -->
-    <pyloros.coverage.line>0.98</pyloros.coverage.line>
-    <pyloros.coverage.branch>0.89</pyloros.coverage.branch>
     <!-- SonarQube Cloud; analysis runs in CI only, with SONAR_TOKEN. -->
     <sonar.organization>mateusz-klatt</sonar.organization>
     <sonar.projectKey>mateusz-klatt_pyloros-java</sonar.projectKey>
@@ -154,18 +151,26 @@
             </goals>
             <configuration>
               <rules>
+                <!-- Every method needs all of its lines and branches. Only Windows can finish the excluded
+                     ones: share modes and loadCore exist nowhere else. The Windows job tests them without
+                     measuring. -->
                 <rule>
-                  <element>BUNDLE</element>
+                  <element>METHOD</element>
+                  <excludes>
+                    <exclude>ie.klatt.pyloros.NativeLibraries.openNoShareChannel(java.nio.file.Path)</exclude>
+                    <exclude>ie.klatt.pyloros.NativeLibraries.*.openNoShare(java.nio.file.Path)</exclude>
+                    <exclude>ie.klatt.pyloros.NativeLibraries.*.loadCore(java.lang.String, java.lang.String, byte[])</exclude>
+                  </excludes>
                   <limits>
                     <limit>
                       <counter>LINE</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>${pyloros.coverage.line}</minimum>
+                      <minimum>1.00</minimum>
                     </limit>
                     <limit>
                       <counter>BRANCH</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>${pyloros.coverage.branch}</minimum>
+                      <minimum>1.00</minimum>
                     </limit>
                   </limits>
                 </rule>

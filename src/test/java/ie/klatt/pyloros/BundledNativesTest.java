@@ -193,6 +193,18 @@ class BundledNativesTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void comparesTheUserIdsWithTheOwnerOfTheProcess() throws Exception {
+        // Any directory can stand for the process: this one for the current user, "/" for root.
+        assertTrue(NativeLibraries.isOwnerTrusted(scratch, "somebody-else", scratch));
+        assertTrue(NativeLibraries.isOwnerTrusted(Path.of("/"), "somebody-else", scratch));
+        NativeLibraries.checkNotWritableByOthers(scratch, scratch);
+        SecurityException refusal = assertThrows(SecurityException.class,
+                () -> NativeLibraries.checkNotWritableByOthers(scratch, Path.of("/")));
+        assertEquals("library location has an untrusted owner", refusal.getMessage());
+    }
+
+    @Test
     @EnabledOnOs(OS.LINUX)
     void comparesTheUserIdsOfTheOwnersWithProc() throws Exception {
         // The name does not count here. The root directory stands for a process of root.

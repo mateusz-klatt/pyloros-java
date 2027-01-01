@@ -92,6 +92,22 @@ class FreshJvmTest {
     }
 
     @Test
+    void refusesToLoadWithoutSha256() throws Exception {
+        assertEquals("probe ok", run("no-sha256", null));
+    }
+
+    @Test
+    void releasesANativeHandleOnce() throws Exception {
+        assertEquals("probe ok", run("release-once", null));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS) // it has no /bin/ls
+    void asksForAccessListsOnlyOnMacOs() throws Exception {
+        assertEquals("probe ok", run("access-lists-by-system", null));
+    }
+
+    @Test
     @EnabledOnOs(OS.LINUX) // macOS compares the names
     void comparesTheOwnerByUserId() throws Exception {
         assertEquals("probe ok", run("unknown-user-name", null));
