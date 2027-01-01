@@ -18,7 +18,9 @@ if [ "$coverage" = ON ]; then
   # A repeated run must measure only this invocation of the tests.
   find build/native -name 'pyloros_jni.c.gcda' -type f -delete
 fi
-"$MVN" -B -q verify -Dpyloros.nativeDir="$PWD/build/native" "$@"
+# -q also hides the names of the methods that miss the coverage rule, so their logger stays on.
+"$MVN" -B -q verify -Dorg.slf4j.simpleLogger.log.org.jacoco.maven=warn \
+  -Dpyloros.nativeDir="$PWD/build/native" "$@"
 if [ "$coverage" = ON ]; then
   # Every line and branch of pyloros_jni.c. What no test can reach is marked there, with the reason.
   gcovr --root . --filter native/jni/ --print-summary --sonarqube build/native-coverage.xml \
