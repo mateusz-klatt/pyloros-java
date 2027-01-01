@@ -20,6 +20,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 @Tag("mock") // the probe opens a config path that only the test double accepts
 @EnabledOnOs(OS.WINDOWS)
 class WindowsAclTest extends WindowsLibraryCopy {
+    /** The code for owners and permissions, so neither the path nor the content is the reason. */
+    private static final String REFUSED_ACL = "(rc=-6)";
+
     @ParameterizedTest(name = "{0} {1}")
     @CsvSource({
         "library, WD", "library, AD", "library, DE", "library, WDAC", "library, WO", "library, GA",
@@ -29,7 +32,7 @@ class WindowsAclTest extends WindowsLibraryCopy {
     })
     void refusesOneForbiddenRightForAnotherAccount(String object, String right) throws Exception {
         grant(object, "(" + right + ")");
-        assertEquals("probe ok", probe("win-expect-refuse"));
+        assertEquals("probe ok", probe("expect-refuse", REFUSED_ACL));
     }
 
     @ParameterizedTest(name = "{0} {1}")
@@ -42,7 +45,7 @@ class WindowsAclTest extends WindowsLibraryCopy {
     })
     void allowsRightsThatCannotReplaceTheLibraries(String object, String rights) throws Exception {
         grant(object, rights);
-        assertEquals("probe ok", probe("win-expect-allow"));
+        assertEquals("probe ok", probe("expect-allow"));
     }
 
     @ParameterizedTest
@@ -51,7 +54,7 @@ class WindowsAclTest extends WindowsLibraryCopy {
         // Needs an elevated account, as on the CI runner.
         FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
                 path(object).toString(), "/setowner", EVERYONE);
-        assertEquals("probe ok", probe("win-expect-refuse"));
+        assertEquals("probe ok", probe("expect-refuse", REFUSED_ACL));
     }
 
     @Test
@@ -68,7 +71,7 @@ class WindowsAclTest extends WindowsLibraryCopy {
         String listing = FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
                 library.toString()).output();
         assertTrue(listing.contains("No permissions are set"), listing);
-        assertEquals("probe ok", probe("win-expect-refuse"));
+        assertEquals("probe ok", probe("expect-refuse", REFUSED_ACL));
     }
 
     @ParameterizedTest
@@ -97,7 +100,7 @@ class WindowsAclTest extends WindowsLibraryCopy {
                 path(object).toString(), "/save", saved.toString());
         String sddl = Files.readString(saved, StandardCharsets.UTF_16LE);
         assertTrue(sddl.contains("(XA;"), sddl);
-        assertEquals("probe ok", probe("win-expect-refuse"));
+        assertEquals("probe ok", probe("expect-refuse", REFUSED_ACL));
     }
 
     private void grant(String object, String rights) throws Exception {

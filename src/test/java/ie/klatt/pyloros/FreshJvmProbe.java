@@ -77,21 +77,21 @@ public final class FreshJvmProbe {
                         () -> RemoteClient.open(mockConfig));
                 System.out.println("probe ok");
             }
-            case "win-expect-refuse" -> {
+            case "expect-refuse" -> {
                 Path candLib = Path.of(args[1]);
                 String libSha = args[2];
                 Path candBridge = Path.of(args[3]);
                 String bridgeSha = args[4];
-                Throwable refusal = expect(SecurityException.class, "Windows path alias refusal: " + candLib,
+                Throwable refusal = expect(SecurityException.class, "load of " + candLib,
                         () -> NativeLibraries.load(candLib, libSha, candBridge, bridgeSha));
                 if (args.length > 5) {
                     requireMessage(refusal, args[5]);
                 }
-                expect(IllegalStateException.class, "open after refused Windows path",
+                expect(IllegalStateException.class, "open after the refusal of " + candLib,
                         () -> RemoteClient.open(mockConfig));
                 System.out.println("probe ok");
             }
-            case "win-expect-allow" -> {
+            case "expect-allow" -> {
                 Path candLib = Path.of(args[1]);
                 String libSha = args[2];
                 Path candBridge = Path.of(args[3]);

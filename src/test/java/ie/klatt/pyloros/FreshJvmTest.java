@@ -139,14 +139,14 @@ class FreshJvmTest {
         String bridgeSha = TestNatives.sha256(bridge);
 
         // 1. Positive control on direct local disk.
-        assertEquals("probe ok", run("win-expect-allow", null,
+        assertEquals("probe ok", run("expect-allow", null,
                 lib.toString(), libSha, bridge.toString(), bridgeSha));
 
         // 2. subst alias (refused even when pointing at a trusted directory).
         char substDrive = findFreeWindowsDriveLetter();
         execWinTool(true, system32("subst.exe"), substDrive + ":", stage.toString());
         try {
-            assertEquals("probe ok", run("win-expect-refuse", null,
+            assertEquals("probe ok", run("expect-refuse", null,
                     substDrive + ":\\pyloros.dll", libSha,
                     substDrive + ":\\pyloros_jni.dll", bridgeSha));
         } finally {
@@ -163,7 +163,7 @@ class FreshJvmTest {
         if (netMount.exitCode() == 0) {
             try {
                 Path netDir = Path.of(netDrive + ":\\").resolve(rel);
-                assertEquals("probe ok", run("win-expect-refuse", null,
+                assertEquals("probe ok", run("expect-refuse", null,
                         netDir.resolve("pyloros.dll").toString(), libSha,
                         netDir.resolve("pyloros_jni.dll").toString(), bridgeSha));
             } finally {
@@ -187,7 +187,7 @@ class FreshJvmTest {
             Path juncUntrusted = scratch.resolve("junc-untrusted");
             execWinTool(true, system32("cmd.exe"), "/c", "mklink", "/J",
                     juncUntrusted.toString(), untrustedTarget.toString());
-            assertEquals("probe ok", run("win-expect-refuse", null,
+            assertEquals("probe ok", run("expect-refuse", null,
                     juncUntrusted.resolve("pyloros.dll").toString(), libSha,
                     juncUntrusted.resolve("pyloros_jni.dll").toString(), bridgeSha));
 
@@ -195,7 +195,7 @@ class FreshJvmTest {
             execWinTool(true, system32("cmd.exe"), "/c", "mklink", "/J",
                     juncTrusted.toString(), stage.toString());
             // NativeLibraries.load resolves toRealPath() -> trusted stage -> passes.
-            assertEquals("probe ok", run("win-expect-allow", null,
+            assertEquals("probe ok", run("expect-allow", null,
                     juncTrusted.resolve("pyloros.dll").toString(), libSha,
                     juncTrusted.resolve("pyloros_jni.dll").toString(), bridgeSha));
             // Passing the unresolved junction path directly to native loadCore -> refused (-4).
