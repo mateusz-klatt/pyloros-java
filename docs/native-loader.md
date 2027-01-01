@@ -87,6 +87,17 @@ both paths and the digest of `pyloros.dll` from Java and checks:
   `TrustedInstaller`, which owns `C:\` and `C:\Program Files`. They are compared by their
   ID, because the names depend on the language of Windows. A missing permission list, an
   entry of an unknown kind and any error while reading also mean no.
+
+  If an administrator installs the libraries for other users, the files have to belong to
+  the group `Administrators`. Files that belong to one administrator are refused for
+  everybody else. This can happen if the built-in `Administrator` account copies them by
+  hand. Two commands in an elevated prompt give the directory of the program to the group
+  and restore the permissions that it inherits:
+
+  ```bat
+  icacls "C:\Program Files\Example" /setowner *S-1-5-32-544 /T
+  icacls "C:\Program Files\Example" /reset /T
+  ```
 - **Digest.** The SHA-256 of `pyloros.dll` is computed again, from the file that the bridge
   holds open.
 - **Load.** The process has not loaded a library from this path before. Windows looks for

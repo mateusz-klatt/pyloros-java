@@ -29,6 +29,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 // It creates a real account, so it runs only on a machine that GitHub deletes after the job.
 @EnabledIfEnvironmentVariable(named = "RUNNER_ENVIRONMENT", matches = "github-hosted")
 class WindowsNormalUserTest {
+    private static final String ADMINISTRATORS = "*S-1-5-32-544";
+
     private static final String STRICT = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';";
 
     private static final String CREATE_ACCOUNT = STRICT
@@ -76,7 +78,6 @@ class WindowsNormalUserTest {
 
     @BeforeEach
     void installAsAdministrator() throws Exception {
-        // All permissions are the ones that Windows gives to new files there.
         parent = Files.createDirectory(
                 Path.of(System.getenv("ProgramFiles"), "pyloros-java-test-" + UUID.randomUUID()));
         dir = Files.createDirectory(parent.resolve("lib"));
@@ -94,14 +95,30 @@ class WindowsNormalUserTest {
         }
     }
 
+    /** Every test names the owner, because the one that Windows chooses depends on the account. */
+    private void giveTo(String owner) throws Exception {
+        String icacls = FreshJvmTest.system32("icacls.exe");
+        FreshJvmTest.execWinTool(true, icacls, parent.toString(), "/setowner", owner, "/T");
+        // The permissions of Program Files again. They also give the owner full access.
+        FreshJvmTest.execWinTool(true, icacls, parent.toString(), "/reset", "/T");
+    }
+
     @Test
     void loadsWhatAnAdministratorInstalled() throws Exception {
+        giveTo(ADMINISTRATORS);
         probeAsNormalUser("win-normal-user");
+    }
+
+    @Test
+    void refusesFilesThatBelongToOneAdministrator() throws Exception {
+        giveTo(System.getProperty("user.name"));
+        probeAsNormalUser("expect-refuse", "(rc=-6)");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"dir", "parent"})
     void refusesADirectoryWhosePermissionsItCannotRead(String object) throws Exception {
+        giveTo(ADMINISTRATORS);
         probeAsNormalUser("expect-allow");
         // Only the right to read the permissions, and only for this directory itself.
         FreshJvmTest.execWinTool(true, FreshJvmTest.system32("icacls.exe"),
