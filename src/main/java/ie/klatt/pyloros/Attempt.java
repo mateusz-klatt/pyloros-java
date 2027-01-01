@@ -11,8 +11,9 @@ import java.util.function.BooleanSupplier;
  * Drives one native attempt to a terminal state: polls, shows the prompt
  * once, acknowledges it after successful display, and validates the result
  * before reporting it. Package-private; use {@link RemoteClient}.
+ * Not final: AttemptTest replaces the native calls.
  */
-final class Attempt implements AutoCloseable {
+class Attempt implements AutoCloseable {
     private static final long POLL_MIN_NANOS = 5_000_000L;
     private static final long POLL_MAX_NANOS = 50_000_000L;
     private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -24,7 +25,7 @@ final class Attempt implements AutoCloseable {
     private final boolean allowEarly;
     private final long hardLimitNanos;
 
-    private Attempt(long token, AuthenticationRequest request) {
+    Attempt(long token, AuthenticationRequest request) {
         this.handle = new NativeHandle(token, false);
         this.cleanable = NativeHandle.CLEANER.register(this, handle);
         this.keys = request.keys;
@@ -48,6 +49,18 @@ final class Attempt implements AutoCloseable {
             throw PylorosException.of(rc, "attempt_start");
         }
         return new Attempt(out[0], request);
+    }
+
+    int poll(int[] out) {
+        return NativeApi.attemptPoll(handle.token(), out);
+    }
+
+    int getPrompt(long[] ids, int[] sizes, byte[] dns, byte[] code) {
+        return NativeApi.attemptGetPrompt(handle.token(), ids, sizes, dns, code);
+    }
+
+    int acknowledge(long promptId) {
+        return NativeApi.attemptAck(handle.token(), promptId);
     }
 
     /** Requests cancellation. Returns false when the attempt had already resolved. */
@@ -86,7 +99,7 @@ final class Attempt implements AutoCloseable {
                 cancelRequested = true;
                 cancel();
             }
-            int rc = NativeApi.attemptPoll(handle.token(), r);
+            int rc = poll(r);
             if (rc != Abi.OK) {
                 throw PylorosException.of(rc, "attempt_poll");
             }
@@ -124,7 +137,7 @@ final class Attempt implements AutoCloseable {
                         cancel();
                         continue;
                     }
-                    int ack = NativeApi.attemptAck(handle.token(), prompt.id);
+                    int ack = acknowledge(prompt.id);
                     if (ack == Abi.OK) {
                         acked = true;
                     } else if (ack != Abi.E_RESOLVED) {
@@ -161,7 +174,7 @@ final class Attempt implements AutoCloseable {
         int[] sizes = new int[2];
         byte[] dns = new byte[256];
         byte[] code = new byte[12];
-        int rc = NativeApi.attemptGetPrompt(handle.token(), ids, sizes, dns, code);
+        int rc = getPrompt(ids, sizes, dns, code);
         if (rc == Abi.E_NO_PROMPT || rc == Abi.E_RESOLVED) {
             return null;
         }

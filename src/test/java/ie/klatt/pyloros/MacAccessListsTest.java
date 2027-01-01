@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class MacAccessListsTest {
+    private static final String MAC = "Mac OS X";
     private static final String ID = "FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000046";
 
     /** Runs {@code chmod}; the last argument is the file. */
@@ -65,15 +66,22 @@ class MacAccessListsTest {
     @DisabledOnOs(OS.WINDOWS)
     void readsTheOutputOfTheCommand() {
         List<Path> path = List.of(Path.of("/x"));
-        assertDoesNotThrow(() -> MacAccessLists.check(path,
+        assertDoesNotThrow(() -> MacAccessLists.check(path, MAC,
                 List.of("/bin/sh", "-c", "echo ' 0: " + ID + " deny delete'"), 30_000));
-        assertThrows(SecurityException.class, () -> MacAccessLists.check(path,
+        assertThrows(SecurityException.class, () -> MacAccessLists.check(path, MAC,
                 List.of("/bin/sh", "-c", "echo ' 0: " + ID + " allow delete'"), 30_000));
-        assertThrows(SecurityException.class, () -> MacAccessLists.check(path,
+        assertThrows(SecurityException.class, () -> MacAccessLists.check(path, MAC,
                 List.of("/bin/sh", "-c", "exit 1"), 30_000));
-        assertThrows(SecurityException.class, () -> MacAccessLists.check(path,
+        assertThrows(SecurityException.class, () -> MacAccessLists.check(path, MAC,
                 List.of("/bin/sh", "-c", "exec sleep 60"), 100));
-        assertThrows(IOException.class, () -> MacAccessLists.check(path, List.of("/nonexistent/ls"), 30_000));
+    }
+
+    @Test
+    void asksOnlyOnMacOs() {
+        List<Path> path = List.of(Path.of("/x"));
+        List<String> missing = List.of("/nonexistent/ls");
+        assertDoesNotThrow(() -> MacAccessLists.check(path, "Linux", missing, 30_000));
+        assertThrows(IOException.class, () -> MacAccessLists.check(path, MAC, missing, 30_000));
     }
 
     @Test
@@ -81,7 +89,8 @@ class MacAccessListsTest {
     void worksInAnInterruptedThread() {
         Thread.currentThread().interrupt();
         try {
-            assertDoesNotThrow(() -> MacAccessLists.check(List.of(Path.of("/")), List.of("/bin/ls", "-d"), 30_000));
+            assertDoesNotThrow(() -> MacAccessLists.check(
+                    List.of(Path.of("/")), MAC, List.of("/bin/ls", "-d"), 30_000));
         } finally {
             assertTrue(Thread.interrupted(), "the interrupt must stay visible to the caller");
         }

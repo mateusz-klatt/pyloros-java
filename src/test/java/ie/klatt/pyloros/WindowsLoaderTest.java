@@ -486,6 +486,10 @@ class WindowsLoaderTest {
                     () -> loader.load(Path.of("C:\\Other\\pyloros.dll"), coreSha, bridgePath, bridgeSha));
             assertThrows(IllegalStateException.class,
                     () -> loader.load(libPath, coreSha, Path.of("C:\\Other\\pyloros_jni.dll"), bridgeSha));
+
+            // isBridgeChannelOpen looks at the channel itself, so the checks above mean something.
+            lastBridgeChannel.get().close();
+            assertFalse(loader.isBridgeChannelOpen());
         } finally {
             loader.closeHeldChannelForTests();
         }

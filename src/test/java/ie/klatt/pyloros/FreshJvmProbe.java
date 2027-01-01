@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.lang.ref.Reference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.MappedByteBuffer;
@@ -15,6 +16,8 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.Provider;
+import java.security.Security;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -65,6 +68,29 @@ public final class FreshJvmProbe {
             }
             case "loader-checks" -> {
                 loaderChecks(TestNatives.library(), TestNatives.bridge());
+                System.out.println("probe ok");
+            }
+            case "no-sha256" -> {
+                // Before the providers go: on Windows this copies the files.
+                Path lib = TestNatives.library();
+                Path bridge = TestNatives.bridge();
+                for (Provider provider : Security.getProviders()) {
+                    Security.removeProvider(provider.getName());
+                }
+                String digest = "00".repeat(32);
+                requireMessage(expect(IllegalStateException.class, "load without SHA-256",
+                        () -> NativeLibraries.load(lib, digest, bridge, digest)), "SHA-256");
+                expect(IllegalStateException.class, "open after the refusal",
+                        () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
+            case "release-once" -> {
+                // Nothing is loaded here, so every native call fails. The second run must not make one.
+                for (boolean client : new boolean[] {true, false}) {
+                    NativeHandle handle = new NativeHandle(1, client);
+                    expect(UnsatisfiedLinkError.class, "first release", handle::run);
+                    handle.run();
+                }
                 System.out.println("probe ok");
             }
             case "unknown-user-name" -> {
@@ -287,6 +313,12 @@ public final class FreshJvmProbe {
                         dir.resolve("missing").resolve(bridgeName), bridgeSha));
         expect(SecurityException.class, "parent is a file",
                 () -> NativeLibraries.load(lib.resolve(name), libSha, lib.resolve(bridgeName), bridgeSha));
+
+        // The modules of the JDK are a file system without owners and modes.
+        Path modules = Path.of(URI.create("jrt:/java.base"));
+        requireMessage(expect(SecurityException.class, "another file system",
+                () -> NativeLibraries.load(modules.resolve(name), libSha, modules.resolve(bridgeName), bridgeSha)),
+                "POSIX file attributes are unavailable");
 
         // Scratch directories next to the build output, which is not writable by others.
         Path work = Files.createTempDirectory(dir.getParent(), "probe");

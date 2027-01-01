@@ -38,12 +38,14 @@ final class MacAccessLists {
 
     /** Refuses the paths if an access list lets anybody change one of them. Does nothing on other systems. */
     static void check(List<Path> paths) throws IOException {
-        if (isMacOsName(System.getProperty("os.name", ""))) {
-            check(paths, LIST, 30_000);
-        }
+        check(paths, System.getProperty("os.name", ""), LIST, 30_000);
     }
 
-    static void check(List<Path> paths, List<String> listCommand, long timeoutMillis) throws IOException {
+    static void check(List<Path> paths, String osName, List<String> listCommand, long timeoutMillis)
+            throws IOException {
+        if (!isMacOsName(osName)) {
+            return;
+        }
         List<String> command = new ArrayList<>(listCommand);
         paths.forEach(path -> command.add(path.toString()));
         ProcessBuilder builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
