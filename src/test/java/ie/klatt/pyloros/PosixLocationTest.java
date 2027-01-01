@@ -141,12 +141,20 @@ class PosixLocationTest {
     }
 
     @Test
-    void acceptsOnlyAbsoluteAndNormalizedPaths() {
-        var loader = new NativeLibraries.Loader(NativeLibraries.DEFAULT_OPS);
-        // Both paths have the same fault, so the other checks cannot notice it.
+    void acceptsOnlyAbsoluteAndNormalizedPaths() throws Exception {
         for (Path directory : List.of(Path.of(""), dir.resolve("..").resolve(dir.getFileName()))) {
-            assertThrows(IllegalArgumentException.class, () -> load(loader, directory));
+            refusesForm(directory.resolve(library.getFileName()), bridge);
+            refusesForm(library, directory.resolve(bridge.getFileName()));
         }
+    }
+
+    // Only one of the paths is wrong. The next check would refuse them as well, but for another reason.
+    private static void refusesForm(Path libraryPath, Path bridgePath) throws Exception {
+        String digest = TestNatives.sha256(TestNatives.library());
+        var loader = new NativeLibraries.Loader(NativeLibraries.DEFAULT_OPS);
+        var refusal = assertThrows(IllegalArgumentException.class,
+                () -> loader.load(libraryPath, digest, bridgePath, digest));
+        assertEquals("library paths must be absolute and normalized", refusal.getMessage());
     }
 
     private void load(NativeLibraries.Loader loader, Path directory) throws Exception {
