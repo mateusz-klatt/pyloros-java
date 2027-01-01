@@ -20,5 +20,7 @@ if [ "$coverage" = ON ]; then
 fi
 "$MVN" -B -q verify -Dpyloros.nativeDir="$PWD/build/native" "$@"
 if [ "$coverage" = ON ]; then
-  gcovr --root . --filter native/jni/ --print-summary --sonarqube build/native-coverage.xml build/native
+  # Every line and branch of pyloros_jni.c. What no test can reach is marked there, with the reason.
+  gcovr --root . --filter native/jni/ --print-summary --sonarqube build/native-coverage.xml \
+    --fail-under-line 100 --fail-under-branch 100 build/native
 fi

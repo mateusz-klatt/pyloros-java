@@ -115,6 +115,10 @@ JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # same tests, native side with AS
 # MVN=/path/to/mvn selects a Maven other than the one on PATH
 ```
 
+With `PYLOROS_COVERAGE=1` the run fails if the tests miss a line or a branch of
+`native/jni/pyloros_jni.c`. What no test can reach, such as a failed `malloc`, is marked there
+with the reason. The Windows loader (`pyloros_win_loader.c`) is tested, but not measured.
+
 ### Against the real libpyloros
 
 Tests tagged `mock` need the test double. `RealLibraryTest` (tag `real-lib`) needs the
