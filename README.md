@@ -115,6 +115,10 @@ JAVA_HOME=/path/to/jdk17 ./run-sanitizers.sh   # same tests, native side with AS
 # MVN=/path/to/mvn selects a Maven other than the one on PATH
 ```
 
+With `PYLOROS_COVERAGE=1` the run fails if the tests miss a line or a branch of
+`native/jni/pyloros_jni.c`. What no test can reach, such as a failed `malloc`, is marked there
+with the reason. The Windows loader (`pyloros_win_loader.c`) is tested, but not measured.
+
 ### Against the real libpyloros
 
 Tests tagged `mock` need the test double. `RealLibraryTest` (tag `real-lib`) needs the
@@ -131,10 +135,12 @@ mvn verify -Preal-lib -Dpyloros.nativeDir="$PWD/build/real"
 The real library is copied next to the bridge as `libpyloros.so` (`libpyloros.dylib` on
 macOS). Its soname or install name must match that file name. The JaCoCo floors apply only
 to the test-double run. On Linux, CI runs the `real-lib` profile and the console demo
-against a pinned build of libpyloros (`scripts/test_demo.sh`). On macOS, this CI uses only
-the test double. The release workflow (`natives.yml`) runs the `real-lib` profile on all
-five platforms with the released library. The Windows job runs the contract tests and checks the imports of
-`pyloros_jni.dll`, also with the test double and without the JaCoCo floors.
+against a pinned build of libpyloros (`scripts/test_demo.sh`). The Windows job runs the
+contract tests with the test double and without the JaCoCo floors, then the `real-lib`
+profile with the released library that `native/core-release.sha256` pins. It checks the
+imports of `pyloros_jni.dll` both times. On macOS, this CI uses only the test double. The
+release workflow (`natives.yml`) runs the `real-lib` profile on all five platforms with the
+released library.
 
 ## CI
 

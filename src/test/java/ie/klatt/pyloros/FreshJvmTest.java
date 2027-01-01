@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -133,6 +134,31 @@ class FreshJvmTest {
         } finally {
             Files.delete(old);
         }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS) // there loadCore looks for the library, not JNI_OnLoad
+    void refusesABridgeThatHasNoLibraryNextToIt(@TempDir Path alone) throws Exception {
+        Path bridge = TestNatives.bridge();
+        Path copy = Files.copy(bridge, alone.resolve(bridge.getFileName()));
+        assertEquals("probe ok", run("bridge-alone", null, copy.toString()));
+    }
+
+    @Test
+    void refusesABridgeWithoutTheSdk(@TempDir Path empty) throws Exception {
+        assertEquals("probe ok",
+                run("bridge-without-its-class", null, empty.toString(), "java.lang.NoClassDefFoundError"));
+    }
+
+    @Test
+    void refusesABridgeOfAnotherSdkVersion(@TempDir Path other) throws Exception {
+        // Its NativeApi has none of the methods that the bridge registers.
+        Path source = Files.writeString(other.resolve("NativeApi.java"),
+                "package ie.klatt.pyloros; final class NativeApi {}");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-d", other.toString(), source.toString()));
+        assertEquals("probe ok",
+                run("bridge-without-its-class", null, other.toString(), "java.lang.NoSuchMethodError"));
     }
 
     @ParameterizedTest

@@ -161,6 +161,8 @@ class ContractTest {
         "mock:prompt-error,  PROTOCOL_ERROR, false",
         "mock:code-size,     PROTOCOL_ERROR, false",
         "mock:long-host,     PROTOCOL_ERROR, false",
+        "mock:huge-host,     PROTOCOL_ERROR, false",
+        "mock:huge-code,     PROTOCOL_ERROR, false",
         "mock:zero-id,       PROTOCOL_ERROR, false",
         "mock:ack-mismatch,  CONTRACT_ERROR, true",
         "mock:dirty-failure, CONTRACT_ERROR, true",
