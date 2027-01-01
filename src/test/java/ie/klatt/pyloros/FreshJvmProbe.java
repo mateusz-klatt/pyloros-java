@@ -2,6 +2,10 @@ package ie.klatt.pyloros;
 
 import java.io.IOException;
 import java.lang.ref.Reference;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.AccessDeniedException;
@@ -76,6 +80,27 @@ public final class FreshJvmProbe {
                         TestNatives::load), "next to the bridge; it may have loaded another one before");
                 expect(IllegalStateException.class, "open after the refusal",
                         () -> RemoteClient.open(mockConfig));
+                System.out.println("probe ok");
+            }
+            case "bridge-alone" -> {
+                // The system looks for the library by its name and finds the one that is loaded already.
+                System.load(lib.toString());
+                requireMessage(expect(UnsatisfiedLinkError.class, "bridge without a library next to it",
+                        () -> System.load(args[1])), "next to the bridge; it may have loaded another one before");
+                System.out.println("probe ok");
+            }
+            case "bridge-without-its-class" -> {
+                // JNI_OnLoad looks for NativeApi with the class loader of the caller. This one does not know the SDK.
+                URL[] classPath = {FreshJvmProbe.class.getProtectionDomain().getCodeSource().getLocation(),
+                        Path.of(args[1]).toUri().toURL()};
+                try (URLClassLoader other = new URLClassLoader(classPath, ClassLoader.getPlatformClassLoader())) {
+                    Method load = other.loadClass(FreshJvmProbe.class.getName()).getMethod("load", String.class);
+                    Throwable refusal = expect(InvocationTargetException.class, "bridge without its class",
+                            () -> load.invoke(null, bridge.toString())).getCause();
+                    if (!refusal.getClass().getName().equals(args[2])) {
+                        fail("refused for another reason: " + refusal);
+                    }
+                }
                 System.out.println("probe ok");
             }
             case "expect-refuse" -> {
@@ -166,6 +191,11 @@ public final class FreshJvmProbe {
             }
             default -> fail("unknown probe");
         }
+    }
+
+    /** Called in a copy of this class that another class loader made. */
+    public static void load(String library) {
+        System.load(library);
     }
 
     interface Call {

@@ -214,6 +214,26 @@ jobs:
         shell: bash
         run: mvn -B -ntp verify -Djacoco.skip=true "-Dpyloros.nativeDir=$(cygpath -m "$PWD/build/native/Release")"
 
+      # The same pinned libraries and build settings as in natives.yml, so a problem with the
+      # released library shows up here and not first at a release.
+      - name: Download the pinned core libraries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/collect_core_libraries.sh "$RUNNER_TEMP/core-libraries"
+
+      - name: Real-library tests with the released core library
+        shell: bash
+        run: |
+          set -euo pipefail
+          library="$(cygpath -m "$RUNNER_TEMP/core-libraries/windows-x86_64/pyloros.dll")"
+          cmake -S native -B build/real -G "Visual Studio 17 2022" -A x64 \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DPYLOROS_REAL_LIBRARY=$library"
+          cmake --build build/real --config Release --parallel
+          ctest --test-dir build/real -C Release --output-on-failure --no-tests=error
+          cmp "$library" build/real/Release/pyloros.dll
+          mvn -B -ntp verify -Preal-lib "-Dpyloros.nativeDir=$(cygpath -m "$PWD/build/real/Release")"
+
   sonar:
     name: sonar
     needs: test

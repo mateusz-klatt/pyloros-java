@@ -41,6 +41,7 @@ enum scenario {
     SC_UNKNOWN_FLAG,  /* VERIFIED with an unknown result flag */
     SC_UNKNOWN_STATE, /* successful poll with a future state value */
     SC_BIG_HANDLE,    /* attempt token above INT64_MAX */
+    SC_ZERO_HANDLE,   /* success without an attempt token */
     SC_OUTSIDE_MASK,  /* VERIFIED with an enrolled key whose profile is not allowed */
     SC_UNACKED,       /* contract breach: VERIFIED once the prompt is read, before any ACK */
     SC_INSTANT,       /* VERIFIED at the moment of a valid ACK */
@@ -49,6 +50,8 @@ enum scenario {
     SC_PROMPT_GONE,   /* the first get_prompt reports E_NO_PROMPT although poll said PROMPT */
     SC_CODE_SIZE,     /* comparison code of 8 bytes */
     SC_LONG_HOST,     /* DNS name of 254 bytes */
+    SC_HUGE_HOST,     /* declared size of the DNS name above its buffer */
+    SC_HUGE_CODE,     /* declared size of the comparison code above its buffer */
     SC_ZERO_ID,       /* prompt id 0 */
     SC_ACK_MISMATCH,  /* get_prompt reports an id that the ACK then rejects (E_PROMPT_ID) */
     SC_DIRTY_FAILURE  /* NOT_VERIFIED with a key index set */
@@ -122,11 +125,16 @@ static uintptr_t make_token(uint32_t slot, uint32_t type, uint64_t gen)
     return (uintptr_t)((gen << 16) | ((uint64_t)slot << 2) | type);
 }
 
+/* The top bit, set in the tokens of the big-handle scenarios. lookup() ignores it, so such a token
+ * can be released. It also shows a bridge that passes on a negative token: that one works here. */
+#define BIG_HANDLE_BIT ((uintptr_t)0x8000000000000000ull)
+
 /* Returns the slot index or -1. Caller holds g_lock. */
 static int lookup(uintptr_t token, uint32_t type)
 {
     if (token == 0 || token == UINTPTR_MAX)
         return -1;
+    token &= ~BIG_HANDLE_BIT;
     uint32_t t = (uint32_t)(token & 3u);
     uint32_t s = (uint32_t)((token >> 2) & 0x3fffu);
     uint64_t gen = (uint64_t)token >> 16;
@@ -181,6 +189,7 @@ static int parse_scenario(const uint8_t *a, uint32_t n, enum scenario *sc, uint3
         {"bad-code", SC_BAD_CODE}, {"bad-dns", SC_BAD_DNS}, {"bad-index", SC_BAD_INDEX},
         {"bad-profile", SC_BAD_PROFILE}, {"unknown-flag", SC_UNKNOWN_FLAG},
         {"unknown-state", SC_UNKNOWN_STATE}, {"big-handle", SC_BIG_HANDLE},
+        {"zero-handle", SC_ZERO_HANDLE}, {"huge-host", SC_HUGE_HOST}, {"huge-code", SC_HUGE_CODE},
         {"outside-mask", SC_OUTSIDE_MASK}, {"unacked", SC_UNACKED},
         {"instant", SC_INSTANT}, {"poll-error", SC_POLL_ERROR},
         {"prompt-error", SC_PROMPT_ERROR}, {"prompt-gone", SC_PROMPT_GONE},
@@ -227,6 +236,14 @@ static void finish_attempt_refs(struct slot *a)
         memset(c, 0, sizeof *c);
 }
 
+/* The name of the configuration file selects the scenario of a client. */
+static int is_config_named(const uint8_t *path, uint32_t size, const char *name)
+{
+    size_t n = strlen(name);
+    return size > n && (path[size - n - 1] == '/' || path[size - n - 1] == '\\') &&
+           memcmp(path + size - n, name, n) == 0;
+}
+
 PYLOROS_API uint32_t PYLOROS_CALL pyloros_abi_version(void) PYLOROS_NOTHROW
 {
     return mock_abi();
@@ -240,9 +257,10 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_client_open_remote(
     *out = 0;
     if (path == NULL || size == 0 || size > 4096 || !is_absolute_mock_path(path, size) || !utf8_valid(path, size))
         return PYLOROS_E_ARGUMENT;
-    if (size >= 12 && (memcmp(path + size - 12, "/bad-ca.conf", 12) == 0 ||
-                       memcmp(path + size - 12, "\\bad-ca.conf", 12) == 0))
+    if (is_config_named(path, size, "bad-ca.conf"))
         return PYLOROS_E_CONFIG;
+    if (is_config_named(path, size, "zero-handle.conf"))
+        return PYLOROS_OK;
     lock_slots();
     int s = alloc_slot(TYPE_CLIENT);
     if (s < 0) {
@@ -250,6 +268,8 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_client_open_remote(
         return PYLOROS_E_CAPACITY;
     }
     *out = make_token((uint32_t)s, TYPE_CLIENT, g_slots[s].gen);
+    if (is_config_named(path, size, "big-handle.conf"))
+        *out |= BIG_HANDLE_BIT;
     unlock_slots();
     return PYLOROS_OK;
 }
@@ -296,6 +316,8 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
     uint32_t arg = 0;
     if (!parse_scenario(in->account_utf8.data, in->account_utf8.size, &sc, &arg))
         sc = SC_VERIFY;
+    if (sc == SC_ZERO_HANDLE)
+        return PYLOROS_OK;
 
     lock_slots();
     int c = lookup(client, TYPE_CLIENT);
@@ -322,18 +344,11 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
     a->allowed = in->allowed_profiles;
     g_slots[c].refs++;
     if (sc == SC_BIG_HANDLE)
-        *out = (uintptr_t)0x8000000000000000ull | make_token((uint32_t)s, TYPE_ATTEMPT, a->gen);
+        *out = BIG_HANDLE_BIT | make_token((uint32_t)s, TYPE_ATTEMPT, a->gen);
     else
         *out = make_token((uint32_t)s, TYPE_ATTEMPT, a->gen);
     unlock_slots();
     return PYLOROS_OK;
-}
-
-static int lookup_attempt(pyloros_attempt_t token)
-{
-    /* The big-handle scenario sets the top bit; strip it so the slot stays reachable
-     * for release by a binding that (incorrectly) forwards it. */
-    return lookup(token & (uintptr_t)0x7fffffffffffffffull, TYPE_ATTEMPT);
 }
 
 /* Advance the scripted state machine by one poll. Caller holds g_lock. */
@@ -415,7 +430,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(
     if (out == NULL || out->struct_size != sizeof(pyloros_result_v1))
         return out == NULL ? PYLOROS_E_ARGUMENT : PYLOROS_E_ABI;
     lock_slots();
-    int s = lookup_attempt(attempt);
+    int s = lookup(attempt, TYPE_ATTEMPT);
     if (s < 0) {
         unlock_slots();
         return PYLOROS_E_HANDLE;
@@ -447,7 +462,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(
     if (out->struct_size != sizeof(pyloros_prompt_v1))
         return PYLOROS_E_ABI;
     lock_slots();
-    int s = lookup_attempt(attempt);
+    int s = lookup(attempt, TYPE_ATTEMPT);
     if (s < 0) {
         unlock_slots();
         return PYLOROS_E_HANDLE;
@@ -478,6 +493,10 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(
         memset(out->comparison_code, 0, sizeof out->comparison_code);
         memcpy(out->server_dns, host, out->host_size);
         memcpy(out->comparison_code, code, 9);
+        if (a->sc == SC_HUGE_HOST)
+            out->host_size = (uint32_t)sizeof out->server_dns + 1;
+        if (a->sc == SC_HUGE_CODE)
+            out->code_size = (uint32_t)sizeof out->comparison_code + 1;
         out->reserved = 0;
         a->prompt_read = 1;
         if (a->sc == SC_UNACKED) {
@@ -493,7 +512,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_ack_prompt(
     pyloros_attempt_t attempt, uint64_t prompt_id) PYLOROS_NOTHROW
 {
     lock_slots();
-    int s = lookup_attempt(attempt);
+    int s = lookup(attempt, TYPE_ATTEMPT);
     if (s < 0) {
         unlock_slots();
         return PYLOROS_E_HANDLE;
@@ -519,7 +538,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_ack_prompt(
 PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_cancel(pyloros_attempt_t attempt) PYLOROS_NOTHROW
 {
     lock_slots();
-    int s = lookup_attempt(attempt);
+    int s = lookup(attempt, TYPE_ATTEMPT);
     if (s < 0) {
         unlock_slots();
         return PYLOROS_E_HANDLE;
@@ -537,7 +556,7 @@ PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_cancel(pyloros_attempt_t a
 PYLOROS_API pyloros_rc_t PYLOROS_CALL pyloros_attempt_release(pyloros_attempt_t attempt) PYLOROS_NOTHROW
 {
     lock_slots();
-    int s = lookup_attempt(attempt);
+    int s = lookup(attempt, TYPE_ATTEMPT);
     if (s < 0) {
         unlock_slots();
         return PYLOROS_E_HANDLE;
